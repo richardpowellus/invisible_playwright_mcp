@@ -46,6 +46,9 @@ HANDLE_TOOLS = frozenset({
     # in the DOM (Helcim's API token) from the recorded response body. Reading
     # only; browser_network_clear stays refused with a handle.
     "browser_network",
+    # The virtual authenticator: import and export carry a private key and are
+    # served ONLY to a delegated call (passkeys.act), the filler's way in.
+    "browser_passkey",
 })
 _HANDLE = re.compile(r"bh_[A-Za-z0-9_-]{43}")
 IDENTITY_ERROR = "Owner mode requires a valid mcpd/identity sessionId."

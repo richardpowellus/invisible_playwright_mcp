@@ -22,7 +22,7 @@ import time
 from typing import Any
 
 from ..quiet import swallow
-from . import certificates, network
+from . import certificates, network, passkeys
 
 from invisible_playwright.async_api import InvisiblePlaywright, TargetClosedError
 
@@ -77,6 +77,9 @@ class StealthSession:
         self._dialog_unreported: deque[dict] = deque(maxlen=20)
         self._dialog_dropped = 0
         self._dialog_tasks: set[asyncio.Task] = set()
+        # This browser's end of the virtual authenticator bridge, or None when
+        # it was launched without it (passkeys.py).
+        self.passkeys: passkeys.Channel | None = None
 
     @property
     def seed(self):
@@ -104,10 +107,22 @@ class StealthSession:
         # mistaken for a download nor a download for a print.
         self.prints = tempfile.mkdtemp(prefix="invisible-prints-", dir=self._download_root)
         kwargs = dict(self._kwargs)
-        kwargs["extra_prefs"] = {**(kwargs.get("extra_prefs") or {}),
-                                 **download_prefs(self.downloads),
-                                 **print_prefs(self.prints),
-                                 **webauthn_prefs()}
+        extra = {**(kwargs.get("extra_prefs") or {}),
+                 **download_prefs(self.downloads),
+                 **print_prefs(self.prints),
+                 **webauthn_prefs()}
+        if passkeys.enabled():
+            try:
+                engine = await asyncio.to_thread(_passkey_engine, kwargs.get("binary_path"))
+                self.passkeys = passkeys.Channel.create()
+                kwargs["binary_path"] = str(engine)
+                extra.update(self.passkeys.prefs())
+            except Exception as exc:
+                # Without the bridge the browser is exactly what it was before
+                # it existed: every WebAuthn request refused at once.
+                logging.getLogger(__name__).warning(
+                    "launching without passkey support: %s", exc)
+        kwargs["extra_prefs"] = extra
         try:
             if self.cert_pins:
                 await asyncio.to_thread(
@@ -123,6 +138,10 @@ class StealthSession:
             raise
 
     def _drop_downloads(self) -> None:
+        if self.passkeys is not None and self._ipw is None:
+            # A failed start: no browser holds the channel.
+            self.passkeys.close()
+            self.passkeys = None
         if self.prints:
             if os.path.islink(self.prints):
                 os.unlink(self.prints)
@@ -554,6 +573,9 @@ class StealthSession:
             self._browser = None
         self._forget_kept()
         self._drop_downloads()
+        if self.passkeys is not None:
+            self.passkeys.close()
+            self.passkeys = None
         from .masked import forget
 
         forget(self)
@@ -606,6 +628,13 @@ def download_prefs(directory: str) -> dict:
         "browser.download.always_ask_before_handling_new_types": False,
         "browser.download.alwaysOpenPanel": False,
     }
+
+
+def _passkey_engine(binary_path: str | None):
+    """The hard-linked engine carrying the virtual authenticator bridge."""
+    from invisible_playwright._engine import resolve_executable
+
+    return passkeys.prepare_engine(resolve_executable(binary_path))
 
 
 def webauthn_prefs() -> dict:
