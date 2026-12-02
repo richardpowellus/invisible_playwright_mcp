@@ -349,7 +349,12 @@ class Channel:
 
 
 def _sha(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()[:12] if value else ""
+    """First 12 hex of SHA-256 over the DECODED bytes of a base64url value,
+    the basis the onepassword server's fill verifies against."""
+    if not value:
+        return ""
+    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    return hashlib.sha256(raw).hexdigest()[:12]
 
 
 def summary(result: dict) -> dict:

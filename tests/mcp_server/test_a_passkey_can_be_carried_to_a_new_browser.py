@@ -66,6 +66,15 @@ async def test_status_never_carries_a_key_or_an_id():
     assert '"rp_id": "example.com"' in text
 
 
+async def test_hashes_are_over_the_decoded_bytes():
+    import base64, hashlib
+    channel = FakeChannel()
+    status = await passkeys.act(channel, "import", credential=CRED, delegated=True)
+    [c] = status["credentials"]
+    assert c["credential_id_sha256"] == hashlib.sha256(base64.urlsafe_b64decode("Y3JlZA==")).hexdigest()[:12]
+    assert c["user_handle_sha256"] == hashlib.sha256(b"user").hexdigest()[:12]
+
+
 async def test_import_keeps_one_credential_per_rp():
     channel = FakeChannel()
     await passkeys.act(channel, "import", credential=CRED, delegated=True)
