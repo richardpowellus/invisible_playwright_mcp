@@ -60,6 +60,9 @@ async def test_server_registers_expected_tools():
         # the page is what a Print button was for.
         "browser_print_pdf", "browser_solve_captcha",
         "browser_drag",
+        # Added 2026-12-02: Google Admin's step-up offers only a passkey;
+        # this drives the browser's own virtual authenticator (passkeys.py).
+        "browser_passkey",
     }
     # EXACT, not a subset. `expected <= names` passed while a tool nobody
     # meant to publish sat in the list, and the surface of an MCP server is

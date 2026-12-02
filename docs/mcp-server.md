@@ -165,6 +165,8 @@ between what the browser says it is and where it appears to be.
 | `CAPSOLVER_API_KEY` | Server-side CapSolver API key for the paid `browser_solve_captcha` tool. Unset disables solving; never supplied as a tool argument. |
 | `STEALTHFOX_COOKIE_EXPORT_DOMAINS` | Fork-only credential export allowlist of comma-separated DNS suffixes, e.g. `intuit.com`. Unset/empty disables export. Requires owner mode and the caller's own main-browser fill handle. No wildcard, URL, port, IP or leading dot. |
 | `STEALTHFOX_COOKIE_EXPORT_DELEGATED_DOMAINS` | Fork-only, same syntax: the only domains a **delegated** export (fill handle in `_meta`, from a trusted credential filler) may read. Never read by a direct call, and the direct list is never read by a delegated one. Unset/empty disables delegated export. |
+| `STEALTHFOX_PASSKEYS` | Fork-only. `0` launches browsers from the sealed install with no virtual authenticator bridge, so `browser_passkey` answers that passkeys are not available. Default: on. |
+| `STEALTHFOX_PASSKEY_ENGINE_ROOT` | Fork-only. Where the hard-linked engine copies carrying the authenticator bridge are built (default `passkey-engines` beside the engine cache). Must be on the engine cache's file system for hard links; otherwise files are copied. |
 | `INVISIBLE_MCP_HOST_MANAGED` | `1` for a host that opens/closes its own browser and gives its model only page tools. Instructions contain only page rules, `browser` is hidden from tool schemas, and `support` is refused. Cannot be combined with `STEALTHFOX_OWNER_MODE=mcpd`. |
 | `STEALTHFOX_MAX_BROWSERS` | Owner mode's process-wide browser capacity, including pending launches and closes; default 2. |
 | `STEALTHFOX_OWNER_IDLE_SECONDS` | Idle owner expiry; default 900 seconds. Active background typing is not idle. |
@@ -186,7 +188,7 @@ a browser gets when nobody says anything.
 `browser_upload_files`, `browser_download`, `browser_print_pdf`, `browser_evaluate`,
 `browser_network`, `browser_network_clear`, `browser_set_viewport`,
 `browser_handle_dialog`,
-`browser_cookies_export` (fork-only, credential-bearing).
+`browser_cookies_export` (fork-only, credential-bearing), `browser_passkey` (fork-only).
 
 Tool names mirror the Microsoft Playwright MCP, so prompts written for it work
 here too, with one deliberate departure: **there are no tab tools.** Three
@@ -445,6 +447,41 @@ which is also why no page screenshot can ever contain it. The picture is window
 pixels: feed `browser_take_screenshot` to `browser_click_at`, not this. It needs
 an engine from `firefox-28` on; an older engine answers with a sentence saying
 so.
+
+### Passkeys: the browser's own virtual authenticator (fork-only)
+
+`browser_passkey(action, browser=None, rp_id=None, credential=None)` drives
+Firefox's built-in software authenticator (`nsIWebAuthnService`, the one its
+WebDriver tests use) in your browser. Until `enable`, every WebAuthn request is
+refused at once with `NotAllowedError`, exactly as before this tool existed, and
+`isUserVerifyingPlatformAuthenticatorAvailable()` is false.
+
+| action | does | returns |
+|---|---|---|
+| `status` | reads the authenticator | `enabled`, and per credential `rp_id`, 12-hex SHA-256 prefixes of the credential id and user handle, `sign_count`, `resident` |
+| `enable` | turns the authenticator on (ctap2, platform transport, discoverable keys, user verified, user present) | status |
+| `remove` | removes `rp_id`'s credentials | status |
+| `import` | **delegated calls only.** Adds `credential` = `{credential_id, rp_id, private_key, user_handle}` (unpadded base64url; the key is PKCS#8 DER P-256), replacing any credential for that RP | status |
+| `export` | **delegated calls only.** Reads `rp_id`'s credentials with their private keys | `{rp_id, credentials, exported_at}` |
+
+A delegated call carries your fill handle in `_meta`: the onepassword server's
+`capture_openbao_passkey` and `fill_openbao_passkey` store and restore a
+credential in OpenBao without the key reaching the agent. A direct call can
+enable, read status and remove, never read or write a key.
+
+How it works: the authenticator is reachable only from privileged JavaScript,
+and Juggler has no WebAuthn domain, so each browser launches from a hard-linked
+copy of the sealed install (same files, same seal identity) that adds Firefox
+autoconfig files (`defaults/pref/stealthfox-passkeys.js`,
+`stealthfox-passkeys.cfg`). That script does nothing unless the profile names a
+private 0700 channel directory (`stealthfox.passkeys.dir`), where it answers
+JSON commands written as files. Credentials live only as long as the browser.
+`import` keeps one credential per RP, because a discoverable `get()` matching
+two raises Firefox's account chooser, browser chrome that blocks until
+something picks. Sign counts are seconds since 2025-01-01, so an import never
+counts lower than an earlier use. Before a `get()`, Firefox still shows its
+non-blocking "presence" doorhanger in the chrome; it closes when the request
+completes and never appears in a page screenshot.
 
 ### Credential-bearing cookie export (fork-only)
 

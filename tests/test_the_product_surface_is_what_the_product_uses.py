@@ -296,7 +296,8 @@ def test_the_gate_is_looking_at_the_whole_package():
     # Hearing the engine's downloads adds StealthSession._arm_downloads,
     # _watch_page_downloads, _on_download and downloads_since: 141.
     # A fill handle per browser role adds Owners.resolve: 142.
-    assert methods <= 142, "%d methods judged; the exclusions have stopped applying" % methods
+    # The passkey channel adds Channel.prefs, ready, call and close: 146.
+    assert methods <= 146, "%d methods judged; the exclusions have stopped applying" % methods
     reached = set()
     for text in sources.values():
         reached.update(_on_an_object(ast.parse(text), known))

@@ -55,7 +55,7 @@ from mcp import types
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
-from . import __version__, actions, cookies, masked, network, plan, store
+from . import __version__, actions, cookies, masked, network, passkeys, plan, store
 from .. import env as environment
 from ..engine import Engine
 from ..link import answer_of
@@ -688,6 +688,35 @@ async def browser_cookies_export(browser_handle: str, origins: list[str]) -> str
 
 
 mcp._tool_manager.get_tool(cookies.TOOL).parameters = cookies.ExportArguments.model_json_schema()
+
+
+@mcp.tool(annotations=_says("Use this browser's passkey authenticator", destructive=True,
+                            open_world=False))
+async def browser_passkey(action: Literal["status", "enable", "remove", "import", "export"],
+                          browser: Browser = None, rp_id: str | None = None,
+                          credential: dict | None = None) -> str:
+    """Drive this browser's virtual WebAuthn authenticator (fork-only).
+
+    Until `enable`, every passkey request is refused at once. enable: the
+    browser answers navigator.credentials create()/get() itself (ctap2,
+    platform, discoverable, user-verified), so a site's "create a passkey"
+    stores one here. status: credentials by rp_id, with hashes, never keys.
+    remove: rp_id's credentials. import/export carry a private key and are
+    refused unless the call is delegated (a trusted credential filler, e.g. the
+    onepassword server's fill_openbao_passkey / capture_openbao_passkey).
+    Credentials live only as long as this browser. Returns JSON.
+    """
+    delegated = _delegated_call.get()
+
+    async def run(session):
+        return await passkeys.act(session.passkeys, action, rp_id=rp_id,
+                                  credential=credential, delegated=delegated)
+
+    result = await _work().reading(run, role=browser)
+    text = json.dumps(result)
+    if len(text) > passkeys.MAX_RESULT_BYTES:
+        raise ValueError("refused: the passkey result is over 64 KiB.")
+    return text
 
 
 @mcp.tool(annotations=_says("Read captured network traffic", read_only=True, open_world=False))
