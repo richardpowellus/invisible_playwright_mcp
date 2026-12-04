@@ -894,7 +894,9 @@ async def browser_take_screenshot(browser: Browser = None, scale: float | None =
               devicePixelRatio does not change. Not for browser_click_at.
     selector  clip to the one element it matches, captured whole without
               scrolling (fixed elements drawn as at the top of the page)."""
-    png = await _work().reading(actions.screenshot_png, scale=scale, selector=selector, role=browser)
+    # Only what was asked for, so a plain shot calls exactly as it always did.
+    options = {k: v for k, v in (("scale", scale), ("selector", selector)) if v is not None}
+    png = await _work().reading(actions.screenshot_png, role=browser, **options)
     return Image(data=png, format="png")
 
 
