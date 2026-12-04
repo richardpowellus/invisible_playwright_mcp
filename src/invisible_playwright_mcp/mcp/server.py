@@ -885,9 +885,16 @@ async def browser_read_html(mode: str = "form", browser: Browser = None,
 
 
 @mcp.tool(annotations=_says("Take a screenshot", read_only=True))
-async def browser_take_screenshot(browser: Browser = None) -> Image:
-    """One screenshot of this browser's page, on demand."""
-    png = await _work().reading(actions.screenshot_png, role=browser)
+async def browser_take_screenshot(browser: Browser = None, scale: float | None = None,
+                                  selector: str | None = None) -> Image:
+    """One screenshot of this browser's page, on demand.
+
+    scale     device pixels per CSS pixel, 1 to 4 (default: the identity's
+              ratio). 2 gives a documentation-sharp picture; the page's own
+              devicePixelRatio does not change. Not for browser_click_at.
+    selector  clip to the one element it matches, captured whole without
+              scrolling (fixed elements drawn as at the top of the page)."""
+    png = await _work().reading(actions.screenshot_png, scale=scale, selector=selector, role=browser)
     return Image(data=png, format="png")
 
 

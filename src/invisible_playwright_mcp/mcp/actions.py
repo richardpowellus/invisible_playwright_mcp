@@ -772,15 +772,28 @@ async def read_html(session, mode: str = "form", frame=None) -> str:
     return clean.clean_page(html, mode)
 
 
-async def screenshot_png(session, clip=None) -> bytes:
+async def screenshot_png(session, clip=None, scale=None, selector=None) -> bytes:
     """Raw PNG bytes of the active tab.
 
     Bytes rather than an MCP Image, because this is also what a live view in a
     browser tab needs, and that caller has no use for an MCP type.
+
+    `selector` clips to one element; `scale` above 1 draws at that many device
+    pixels per CSS pixel without changing the ratio the page reads
+    (screenshot.py). Both are fork-only.
     """
+    from . import screenshot
     from .masked import guard_pixels
 
+    if scale is not None:
+        scale = screenshot.check_scale(scale)
+    if clip is not None and (scale is not None or selector is not None):
+        raise ValueError("clip cannot be combined with scale or selector")
     await guard_pixels(session)
+    if scale is not None and scale != 1.0:
+        return await screenshot.capture(session, scale, selector)
+    if selector is not None:
+        clip = await screenshot.element_box(session.page(), selector)
     if clip is None:
         return await session.page().screenshot()
     return await session.page().screenshot(clip=clip)

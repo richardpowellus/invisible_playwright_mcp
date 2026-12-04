@@ -364,7 +364,7 @@ that was asked for.
 | `browser_read_text` | `selector` (default `body`) | The visible text of an element, markup gone, whole. The cheapest way to read a page; narrow the selector when you only need part of it. |
 | `browser_snapshot` | none | Title, url, and every interactive element that is actually visible, each with a `selector` when one can reach it and `at: [x, y]`, its centre in viewport pixels. Not the accessibility tree: a single country `<select>` would contribute about two hundred `<option>` nodes before the form appears. |
 | `browser_read_html` | `mode`: `form` (default), `text`, `full` | The page's HTML reduced to what is worth reading: `form` keeps the interactive surface and the text explaining it, `text` the prose alone, `full` the structure with the noise removed. Not capped, on purpose: cutting markup in the middle leaves tags that mean nothing, so on a large page the answer is long. |
-| `browser_take_screenshot` | none | A screenshot of the page, as an image. |
+| `browser_take_screenshot` | `scale`, `selector` (both optional; fork-only) | A screenshot of the page, as an image. `scale` (1 to 4) draws it at that many device pixels per CSS pixel without changing the ratio the page reads; `selector` clips to one element, captured whole without scrolling. See [sharper screenshots](#sharper-screenshots). |
 | `browser_watch` | none | The whole browser window as a person at the machine sees it: tab strip, address bar, page and the pointer, from a live capture the session keeps running on the active tab. A capture that stops delivering, as it does when a headed window is minimised, is started again on the next look; if the window cannot be captured the tool says so rather than answering an old picture. |
 | `browser_network` | `url_contains=null`, `resource_types=null`, `methods=null`, `since_id=null`, `include_bodies=false`, `include_headers=false`, `include_preflight=false`, `strip_query=false`, `max_entries=50`, `max_bytes=null`, `to_file=false`, `save_to=null` | Compact network entries, oldest-first, with `next_since_id`, `more`, lifetime eviction count `dropped`, capacity and byte caps. File mode returns only export/capture metadata. No request is sent or replayed. |
 | `browser_network_clear` | none | Clears only this browser's captured history and pending body reads. Recording continues, IDs are never reused, and the lifetime eviction count remains. Does not touch the page. |
@@ -730,6 +730,37 @@ arguments when done. A size larger than the browser's own screen is refused.
 
 The size applies to the page the browser is driving. A page the site opens,
 and a reopened browser, start at the browser's own size.
+
+### Sharper screenshots
+
+`browser_take_screenshot` captures at the identity's `devicePixelRatio`, which
+for most identities is 1. For documentation, `scale=2` returns the page drawn at
+two device pixels per CSS pixel: a 1920x947 viewport comes back 3840x1894.
+`selector` clips to the one element it matches (exactly one, or the call is
+refused), with or without `scale`.
+
+Fork-only. The picture is drawn in the parent process by Firefox's
+`WindowGlobalParent.drawSnapshot`, through the autoconfig bridge that
+`browser_passkey` also uses (`STEALTHFOX_PASSKEYS=0` turns both off; `scale`
+then refuses). The page is not told: `devicePixelRatio`, `resolution` media
+queries and layout stay the identity's, and no `resize` or media-query `change`
+event fires. Juggler's own screenshot can only draw at the ratio the browser
+context was created with, and changing that ratio for one shot is exactly the
+fingerprint change the identity exists to avoid.
+
+What it does not do:
+
+- Text, borders and vector content come out sharp. A bitmap image is drawn from
+  the pixels it decoded at the identity's ratio, so `srcset` does not switch to
+  its 2x source; a 1x image is only enlarged.
+- The element clip is in document coordinates, so nothing is scrolled and an
+  element below the fold or taller than the viewport is captured whole. A
+  `position: fixed` element is drawn where it sits at the top of the page.
+- `selector` reads the top document only; an element inside an iframe is not
+  reachable this way.
+- A scaled picture's pixels do not map to `browser_click_at` coordinates.
+- The tab is found by its URL. If two tabs show the same URL and neither is
+  the selected one, the shot is refused rather than guessed.
 
 ### The order to try them in
 
