@@ -190,7 +190,11 @@ async def test_a_scale_2_shot_is_twice_the_size_and_the_page_sees_nothing(scale_
             assert png_size(plain) == (round(width * dpr), round(height * dpr))
 
             sharp = (await server.browser_take_screenshot(scale=2)).data
-            assert png_size(sharp) == (round(width * 2), round(height * 2))
+            # innerWidth/innerHeight are the viewport rounded down; drawSnapshot
+            # draws the visible viewport itself, which can be part of a CSS
+            # pixel larger (measured: 731 drawn against innerHeight 730).
+            got_w, got_h = png_size(sharp)
+            assert abs(got_w - width * 2) <= 2 and abs(got_h - height * 2) <= 2, (got_w, got_h, view)
             # The heading band is blue in the 2x picture too, at twice the depth.
             assert png_pixel(sharp, 10, 70) == (0, 0, 255)
 
