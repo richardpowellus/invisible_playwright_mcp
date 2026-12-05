@@ -154,6 +154,50 @@ CFG_SOURCE = r"""// invisible_playwright_mcp: Firefox virtual authenticator brid
         throw new Error("unknown op " + cmd.op);
     }
   }
+  // screenshot.py: the page drawn at a scale the browser was not opened with.
+  // drawSnapshot paints in the parent from the page's own display list; the
+  // page's devicePixelRatio, layout and media queries never change, and the
+  // page is told nothing. The tab is found by its URL: one match, or the one
+  // selected among several; anything else is refused, never guessed.
+  function browserFor(url) {
+    const wm = Cc["@mozilla.org/appshell/window-mediator;1"].getService(Ci.nsIWindowMediator);
+    const found = [], selected = [];
+    const windows = wm.getEnumerator("navigator:browser");
+    while (windows.hasMoreElements()) {
+      const win = windows.getNext();
+      if (!win.gBrowser) continue;
+      for (const b of win.gBrowser.browsers) {
+        if (b.currentURI && b.currentURI.spec === url) {
+          found.push([win, b]);
+          if (b === win.gBrowser.selectedBrowser) selected.push([win, b]);
+        }
+      }
+    }
+    if (found.length === 1) return found[0];
+    if (selected.length === 1) return selected[0];
+    throw new Error(found.length ? found.length + " tabs show the page and none of them uniquely is selected"
+                                 : "no tab shows the page");
+  }
+  async function snapshot(dir, id, cmd) {
+    const [win, browser] = browserFor(cmd.url);
+    const wg = browser.browsingContext && browser.browsingContext.currentWindowGlobal;
+    if (!wg) throw new Error("the page has no window to draw");
+    const r = cmd.rect;
+    const rect = r ? new win.DOMRect(r.x, r.y, r.width, r.height) : null;
+    const bitmap = await wg.drawSnapshot(rect, cmd.scale, "rgb(255,255,255)");
+    try {
+      const canvas = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      const data = canvas.toDataURL("image/png");
+      const name = id + ".png.b64";
+      writeText(dir, name, data.slice(data.indexOf(",") + 1));
+      return {width: bitmap.width, height: bitmap.height, file: name};
+    } finally {
+      bitmap.close();
+    }
+  }
   function poll(dir) {
     let entries;
     try { entries = file(dir).directoryEntries; } catch (e) { return; }
@@ -163,17 +207,32 @@ CFG_SOURCE = r"""// invisible_playwright_mcp: Firefox virtual authenticator brid
       if (/^[0-9]{1,12}\.cmd$/.test(f.leafName)) names.push(f.leafName);
     }
     names.sort();
+    const failed = e => ({ok: false, error: String(e && e.message || e).slice(0, 300)});
     for (const name of names) {
       const id = name.slice(0, -4);
       const f = file(dir, name);
-      let reply;
+      let cmd = null, reply;
       try {
-        const cmd = JSON.parse(readText(f));
-        reply = {ok: true, result: run(cmd)};
+        cmd = JSON.parse(readText(f));
       } catch (e) {
-        reply = {ok: false, error: String(e && e.message || e).slice(0, 300)};
+        reply = failed(e);
       }
+      // Removed before any answer, so a command still being drawn is not
+      // picked up again by the next tick.
       try { f.remove(false); } catch (e) {}
+      if (cmd && cmd.op === "snapshot") {
+        snapshot(dir, id, cmd).then(result => ({ok: true, result}), failed).then(r => {
+          try { writeText(dir, id + ".res", JSON.stringify(r)); } catch (e) {}
+        });
+        continue;
+      }
+      if (cmd) {
+        try {
+          reply = {ok: true, result: run(cmd)};
+        } catch (e) {
+          reply = failed(e);
+        }
+      }
       try { writeText(dir, id + ".res", JSON.stringify(reply)); } catch (e) {}
     }
   }
@@ -332,8 +391,8 @@ class Channel:
                         except FileNotFoundError:
                             pass
                     raise ChannelError(
-                        "the browser did not answer the passkey command"
-                        + ("" if self.ready() else "; its virtual authenticator bridge never started"))
+                        "the browser did not answer the %s command" % op
+                        + ("" if self.ready() else "; its autoconfig bridge never started"))
                 await asyncio.sleep(0.05)
             try:
                 with open(res, encoding="utf-8") as fh:
@@ -341,7 +400,7 @@ class Channel:
             finally:
                 os.unlink(res)
             if not reply.get("ok"):
-                raise ChannelError("the browser refused the passkey command: %s" % reply.get("error", "?"))
+                raise ChannelError("the browser refused the %s command: %s" % (op, reply.get("error", "?")))
             return reply["result"]
 
     def close(self) -> None:
