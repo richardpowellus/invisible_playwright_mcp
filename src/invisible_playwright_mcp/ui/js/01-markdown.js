@@ -170,6 +170,7 @@ const VERB = {
   browser_select_option:['Choosing','Chose'],
   browser_upload_files:['Uploading','Uploaded'],
   browser_download:['Downloading','Downloaded'],
+  browser_download_status:['Checking download','Checked download'],
   browser_print_pdf:['Printing to PDF','Printed to PDF'],
   browser_solve_captcha:['Solving the CAPTCHA','Solved the CAPTCHA'],
   browser_handle_dialog:['Arming dialog response','Armed dialog response'],

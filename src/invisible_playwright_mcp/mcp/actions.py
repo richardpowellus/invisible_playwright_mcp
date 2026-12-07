@@ -27,9 +27,12 @@ import shutil
 import socket
 import stat
 import tempfile
+import threading
 import time
 import urllib.parse
 from contextlib import closing, contextmanager
+from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from invisible_playwright.async_api import Error
@@ -2161,6 +2164,52 @@ class DownloadDirectoryError(RuntimeError):
     pass
 
 
+class _DownloadRefusal(ValueError):
+    pass
+
+
+def _byte_setting(name, default, minimum):
+    value = os.environ.get(name, str(default))
+    if not value.isascii() or not value.isdecimal() or int(value) < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    return int(value)
+
+
+def _free_bytes(directory):
+    if hasattr(os, "statvfs"):
+        fs = os.statvfs(directory)
+        return fs.f_bavail * fs.f_frsize
+    return shutil.disk_usage(directory).free  # Windows
+
+
+@dataclass(frozen=True)
+class _DownloadLimits:
+    maximum: int
+    ceiling: int
+    reserve: int
+
+    @classmethod
+    def configured(cls, max_bytes=None):
+        ceiling = _byte_setting("INVISIBLE_MCP_DOWNLOAD_MAX_BYTES", 64 << 30, 1)
+        maximum = min(DOWNLOAD_MAX_BYTES, ceiling) if max_bytes is None else max_bytes
+        if type(maximum) is not int or not 0 < maximum <= ceiling:
+            raise ValueError(f"max_bytes must be a positive integer up to the {ceiling}-byte ceiling")
+        return cls(maximum, ceiling, _byte_setting("INVISIBLE_MCP_DOWNLOAD_RESERVE_BYTES", 2 << 30, 0))
+
+    def oversize(self):
+        return (f"the file is over the {self.maximum}-byte limit; max_bytes can raise it "
+                f"up to the {self.ceiling}-byte ceiling; nothing was saved")
+
+    def check_size(self, size):
+        if size > self.maximum:
+            raise _DownloadRefusal(self.oversize())
+
+    def check_space(self, free, needed=0):
+        if needed > free - self.reserve:
+            raise _DownloadRefusal(f"insufficient disk space: {free} bytes free, {needed} more needed "
+                                   f"with a {self.reserve}-byte reserve; nothing was saved")
+
+
 def download_dirs(env=None) -> list[str]:
     """The directories named in INVISIBLE_MCP_DOWNLOAD_DIRS, held to the same
     rules as the upload ones: absolute, and each its own real path."""
@@ -2345,38 +2394,43 @@ def _download_directory(directory: str, env):
         os.close(fd)
 
 
+def _new_names(directory, name):
+    stem, ext = os.path.splitext(name)
+    for n in range(1000):
+        yield os.path.join(directory, name if n == 0 else f"{stem} ({n}){ext}")
+    raise RuntimeError(f"{directory} already holds a thousand files named {name}")
+
+
 def _create_new(directory: str, name: str, *, dir_fd=None):
     """Open a file that did not exist, under `name` or `name (n)`."""
-    stem, ext = os.path.splitext(name)
     flags = (os.O_RDWR | os.O_CREAT | os.O_EXCL
              | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-    for n in range(1000):
-        path = os.path.join(directory, name if n == 0 else f"{stem} ({n}){ext}")
+    for path in _new_names(directory, name):
         try:
             return path, os.open(os.path.basename(path) if dir_fd is not None else path,
                                  flags, 0o600, dir_fd=dir_fd)
         except FileExistsError:
             continue
-    raise RuntimeError(f"{directory} already holds a thousand files named {name}")
 
 
-def save_download(directory: str, name: str, chunks, *, env=None) -> dict:
+def save_download(directory: str, name: str, chunks, *, env=None, limits=None) -> dict:
     """Write `chunks` to a NEW file in `directory`, never over an existing
     one, and describe what was written."""
     with _download_directory(directory, env) as dir_fd:
-        return _write_download(directory, name, chunks, dir_fd)
+        return _write_download(directory, name, chunks, dir_fd, limits or _DownloadLimits.configured())
 
 
-def _write_download(directory, name, chunks, dir_fd) -> dict:
+def _write_download(directory, name, chunks, dir_fd, limits, check=None) -> dict:
     path, fd = _create_new(directory, name, dir_fd=dir_fd)
     digest, size, head = hashlib.sha256(), 0, b""
     try:
-        with os.fdopen(fd, "w+b") as out:
+        with os.fdopen(fd, "w+b", buffering=0) as out:
             for chunk in chunks:
+                if check:
+                    check()
                 size += len(chunk)
-                if size > DOWNLOAD_MAX_BYTES:
-                    raise ValueError(f"the file is over the {DOWNLOAD_MAX_BYTES}-byte "
-                                     "limit; nothing was saved")
+                limits.check_size(size)
+                limits.check_space(_free_bytes(dir_fd if dir_fd is not None else directory), len(chunk))
                 if len(head) < 16:
                     head += chunk[:16 - len(head)]
                 digest.update(chunk)
@@ -2388,6 +2442,8 @@ def _write_download(directory, name, chunks, dir_fd) -> dict:
             out.seek(0)
             verified, verified_size = hashlib.sha256(), 0
             while chunk := out.read(1 << 20):
+                if check:
+                    check()
                 verified.update(chunk)
                 verified_size += len(chunk)
             if (verified_size != size or os.fstat(out.fileno()).st_size != size
@@ -2399,6 +2455,17 @@ def _write_download(directory, name, chunks, dir_fd) -> dict:
         raise
     return {"path": path, "filename": os.path.basename(path), "size": size,
             "sha256": digest.hexdigest(), "head": head}
+
+
+def _stable_chunks(f, initial):
+    read = 0
+    while chunk := f.read(1 << 20):
+        read += len(chunk)
+        yield chunk
+    final = os.fstat(f.fileno())
+    if (read != initial.st_size or final.st_size != initial.st_size
+            or final.st_mtime_ns != initial.st_mtime_ns):
+        raise ValueError("the download changed while being read; nothing was saved")
 
 
 def _read_chunks(path: str, *, env=None):
@@ -2414,14 +2481,7 @@ def _read_chunks(path: str, *, env=None):
                 actual = _opened_path(fd, path, st)
                 if not stat.S_ISREG(st.st_mode) or _home(actual, download_dirs(env)) is None:
                     raise PermissionError("Downloaded file is outside the permitted root")
-            read = 0
-            while chunk := f.read(1 << 20):
-                read += len(chunk)
-                yield chunk
-            final = os.fstat(fd)
-            if (read != initial.st_size or final.st_size != initial.st_size
-                    or final.st_mtime_ns != initial.st_mtime_ns):
-                raise ValueError("the download changed while being copied; nothing was saved")
+            yield from _stable_chunks(f, initial)
 
 
 def landed(directory: str, before: set, *, env=None) -> list[tuple[str, int]]:
@@ -2554,7 +2614,9 @@ async def _pdf_viewer_ready(page, deadline: float) -> bool:
     return False
 
 
-async def _pdf_viewer_data(page, deadline: float) -> tuple[bytes, str, str]:
+async def _pdf_viewer_data(page, deadline: float, limits, directory) -> tuple[bytes, str, str]:
+    free = _free_bytes(directory)
+    limits.check_space(free)
     async with asyncio.timeout(max(0, deadline - time.monotonic())):
         result = await page.evaluate("""async maxBytes => {
             if (document.contentType !== 'application/pdf') throw new Error('not a PDF');
@@ -2564,8 +2626,7 @@ async def _pdf_viewer_data(page, deadline: float) -> tuple[bytes, str, str]:
             if (app.pdfDocument !== doc || location.href !== url)
                 throw new Error('the PDF viewer changed documents');
             if (!bytes.length) throw new Error('empty PDF');
-            if (bytes.length > maxBytes)
-                throw new Error(`the file is over the ${maxBytes}-byte limit`);
+            if (bytes.length > maxBytes) return {size: bytes.length};
             if (String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-')
                 throw new Error('not a PDF');
             const chunks = [];
@@ -2573,14 +2634,16 @@ async def _pdf_viewer_data(page, deadline: float) -> tuple[bytes, str, str]:
             for (let i = 0; i < bytes.length; i += 32766)
                 chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 32766))));
             return {data: chunks.join(''), name, url};
-        }""", DOWNLOAD_MAX_BYTES)
-    if len(result["data"]) > 4 * ((DOWNLOAD_MAX_BYTES + 2) // 3):
-        raise ValueError(f"the file is over the {DOWNLOAD_MAX_BYTES}-byte limit")
+        }""", min(limits.maximum, free - limits.reserve))
+    if "size" in result:
+        limits.check_size(result["size"])
+        limits.check_space(free, result["size"])
+    if len(result["data"]) > 4 * ((limits.maximum + 2) // 3):
+        raise _DownloadRefusal(limits.oversize())
     body = base64.b64decode(result["data"], validate=True)
     if not body:
         raise ValueError("empty PDF")
-    if len(body) > DOWNLOAD_MAX_BYTES:
-        raise ValueError(f"the file is over the {DOWNLOAD_MAX_BYTES}-byte limit")
+    limits.check_size(len(body))
     if not body.startswith(b"%PDF-"):
         raise ValueError("not a PDF")
     name = result["name"]
@@ -2605,47 +2668,232 @@ def _download_mark(session):
     return getattr(session, "download_count", 0)
 
 
-async def _finished_download(download, deadline: float, failures: list):
-    """(download, path) once the engine has finished writing it, or None when
-    it failed, came out empty, or did not finish by `deadline`."""
-    try:
-        async with asyncio.timeout(max(0, deadline - time.monotonic())):
-            path = await download.path()
-        failure = await download.failure()
-    except Exception as exc:
-        failures.append(f"{getattr(download, 'url', '')}: {exc}".splitlines()[0][:200])
-        return None
-    if failure:
-        failures.append(f"{download.url}: the download failed: {failure}"[:200])
-        return None
-    try:
-        st = os.stat(path)
-    except (OSError, TypeError) as exc:
-        failures.append(f"{download.url}: the downloaded file is gone: {exc}"[:200])
-        return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
-        failures.append(f"{download.url}: the download came out empty")
-        return None
-    return download, str(path)
+def _same_device(source, destination):
+    return source.st_dev == destination.st_dev
 
 
-async def _keep_engine_download(directory: str, download, path: str, *, env=None):
-    """Copy a download the engine finished into `directory`, then let the
-    engine drop its own copy. Answers (saved, url)."""
-    name = safe_filename(getattr(download, "suggested_filename", "") or "", "download")
-    with closing(_read_chunks(path)) as chunks:
-        first = next(chunks, b"")
-        if not os.path.splitext(name)[1]:
-            name += mimetypes.guess_extension(sniff_mime(first[:16], name)) or ""
+def _keep_engine_download(directory, path, name, limits, check, env, expected):
+    """Publish the verified engine inode, or copy and verify across devices."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with _download_directory(directory, os.environ if env is None else env) as dir_fd:
+        dest = directory if dir_fd is None else dir_fd
+        opened_dir = os.stat(dest)
+        with os.fdopen(os.open(path, flags), "rb") as src:
+            initial = os.fstat(src.fileno())
+            if (not stat.S_ISREG(initial.st_mode) or not initial.st_size
+                    or not os.path.samestat(initial, os.lstat(path))):
+                raise ValueError("the downloaded file is empty or not a regular file")
+            if expected is not None and initial.st_size != expected:
+                raise ValueError("incomplete download: file size differs from Content-Length")
+            limits.check_size(initial.st_size)
+            same = _same_device(initial, opened_dir)
+            limits.check_space(_free_bytes(dest), 0 if same else initial.st_size)
+            chunks = _stable_chunks(src, initial)
+            first = next(chunks, b"")
+            head = first[:16]
+            if not os.path.splitext(name)[1]:
+                name += mimetypes.guess_extension(sniff_mime(head, name)) or ""
+            if not same:
+                saved = _write_download(directory, name, chain((first,), chunks), dir_fd, limits, check)
+            else:
+                digest = hashlib.sha256(first)
+                for chunk in chunks:
+                    check()
+                    digest.update(chunk)
+                check()
+                limits.check_space(_free_bytes(dest))
+                for target in _new_names(directory, name):
+                    entry = target if dir_fd is None else os.path.basename(target)
+                    try:
+                        os.link(path, entry, dst_dir_fd=dir_fd, follow_symlinks=False)
+                    except FileExistsError:
+                        continue
+                    try:
+                        if hasattr(os, "fchmod"):
+                            os.fchmod(src.fileno(), 0o600)
+                        else:
+                            os.chmod(target, 0o600)
+                        linked = os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)
+                        if (not os.path.samestat(initial, linked) or linked.st_size != initial.st_size
+                                or linked.st_mtime_ns != initial.st_mtime_ns):
+                            raise ValueError("the downloaded file did not verify; nothing was saved")
+                    except BaseException:
+                        os.unlink(entry, dir_fd=dir_fd)
+                        raise
+                    saved = {"path": target, "filename": os.path.basename(target), "head": head,
+                             "size": initial.st_size, "sha256": digest.hexdigest()}
+                    break
+        try:
+            check()
+            if (os.path.normcase(os.path.realpath(directory)) != os.path.normcase(directory)
+                    or not os.path.samestat(os.stat(directory), opened_dir)):
+                raise PermissionError("download directory changed during verification")
+            os.unlink(path)  # Windows requires the source descriptor to be closed first.
+        except BaseException:
+            os.unlink(saved["filename"] if dir_fd is not None else saved["path"], dir_fd=dir_fd)
+            raise
+        return saved
 
-        def all_chunks():
-            yield first
-            yield from chunks
 
-        saved = save_download(directory, name, all_chunks(), env=env)
-    with swallow("the engine's own copy goes with the browser either way"):
-        await download.delete()
-    return saved, getattr(download, "url", "") or ""
+def _download_result(saved, how, url, notes, declared=None):
+    return json.dumps({
+        "saved": saved["path"], "filename": saved["filename"], "size": saved["size"],
+        "mime": sniff_mime(saved["head"], saved["filename"], declared), "sha256": saved["sha256"],
+        "from": {"download": "the browser's download", "engine": "the browser's download",
+                 "page": "the document the page showed",
+                 "viewer": "the PDF the browser's viewer showed"}[how],
+        "url": url, "notes": notes, **remote_file(saved["path"])}, ensure_ascii=False)
+
+
+class _EngineFailure(RuntimeError):
+    """A failed transfer (a shown or landed copy can still succeed)."""
+
+
+@dataclass
+class DownloadJob:
+    filename: str
+    url: str
+    limits: _DownloadLimits
+    download_id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
+    stop: threading.Event = field(default_factory=threading.Event)
+    bytes_so_far: int = 0
+    free_bytes: int = 0
+    state: str = "in_progress"
+    error: str = ""
+    transfer_failed: bool = False
+    task: asyncio.Task = field(init=False, repr=False)
+
+    def check(self):
+        if self.stop.is_set():
+            raise RuntimeError("download cancelled; nothing was saved")
+
+    def progress(self):
+        host = file_host()
+        notes = ["Call browser_download_status with this download_id."]
+        if self.stop.is_set():
+            notes.insert(0, "Cancellation requested.")
+        return {"status": "in_progress", "download_id": self.download_id,
+                "filename": self.filename, "url": self.url, "bytes_so_far": self.bytes_so_far,
+                "free_bytes": self.free_bytes, "max_bytes": self.limits.maximum,
+                "notes": notes,
+                **({"host": _host_name(host) or host} if host else {})}
+
+    async def answer(self, wait):
+        await asyncio.wait([self.task], timeout=wait)
+        if not self.task.done():
+            return json.dumps(self.progress())
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.task.result()
+
+    async def run(self, download, directory, env, lengths, tabs, path_slots):
+        async def finished():
+            async with path_slots:
+                try:
+                    path = await download.path()
+                    failure = await download.failure()
+                except Exception as exc:
+                    raise _EngineFailure(f"the engine download failed: {exc}") from exc
+                if failure:
+                    raise _EngineFailure(f"the engine download failed: {failure}")
+                return path
+
+        path_task = asyncio.create_task(finished())
+        source = None
+        try:
+            # invisible-playwright 0.45: _impl/_artifact.py:29 exposes the exact
+            # UUID path at downloadCreated; public Download.path() waits for finish.
+            artifact = getattr(getattr(download, "_impl_obj", None), "_artifact", None)
+            source = getattr(artifact, "absolute_path", None)
+            if not source or not os.path.isabs(source):
+                raise RuntimeError("the engine did not expose an absolute path for monitoring the download")
+            while True:
+                self.check()
+                try:
+                    st = os.lstat(source)
+                except FileNotFoundError:
+                    st = None  # the announcement can precede file creation
+                if st is not None and not stat.S_ISREG(st.st_mode):
+                    raise ValueError("the engine download is not a regular file")
+                self.bytes_so_far = st.st_size if st else 0
+                expected = lengths.get(self.url)
+                total = max(expected or 0, self.bytes_so_far)
+                self.limits.check_size(total)
+                # Bytes already written on the destination device need no second allocation.
+                with _download_directory(directory, env) as dir_fd:
+                    dest = dir_fd if dir_fd is not None else directory
+                    self.free_bytes = _free_bytes(dest)
+                    same = _same_device(st or os.stat(os.path.dirname(source)), os.stat(dest))
+                remaining = total - self.bytes_so_far
+                self.limits.check_space(self.free_bytes, remaining if same else total)
+                if not same:
+                    self.limits.check_space(_free_bytes(os.path.dirname(source)), remaining)
+                if path_task.done():
+                    path = path_task.result()
+                    if os.fspath(path) != source:
+                        raise ValueError("the engine download path changed; nothing was saved")
+                    if not self.bytes_so_far:
+                        raise _EngineFailure("the engine download came out empty")
+                    break
+                await asyncio.wait([path_task], timeout=_POLL_S)
+            saved = await asyncio.to_thread(_keep_engine_download, directory, source, self.filename,
+                                            self.limits, self.check, env, expected)
+            with swallow("the verified file has already left the engine directory"):
+                await download.delete()
+            notes = []
+            for tab, opened_url in tabs:
+                with swallow("a tab the site already closed"):
+                    if tab.url not in (opened_url, self.url, "about:blank"):
+                        continue  # the caller used this tab for something else after handoff
+                    await tab.close()
+                    notes.append("closed the tab the file opened in")
+            self.state = "saved"
+            return _download_result(saved, "engine", self.url, notes)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+            if env is not None and isinstance(exc, (DownloadDirectoryError, PermissionError)):
+                self.error = "Download refused: your private download directory or file is unavailable."
+            self.transfer_failed = isinstance(exc, _EngineFailure)
+            try:
+                try:
+                    await download.cancel()
+                finally:
+                    try:
+                        await download.delete()
+                    finally:
+                        if source and os.path.isabs(source):
+                            Path(source).unlink(missing_ok=True)
+            except Exception as cleanup:
+                self.error += f"; engine cleanup: {cleanup}"
+            self.state = "cancelled" if self.stop.is_set() else "failed"
+        finally:
+            path_task.cancel()
+            await asyncio.gather(path_task, return_exceptions=True)
+
+
+def _start_download_job(session, download, directory, limits, env, lengths, tabs):
+    job = DownloadJob(safe_filename(download.suggested_filename), download.url, limits)
+    session.background_downloads[job.download_id] = job
+    job.task = asyncio.create_task(job.run(download, directory, env, lengths, tabs, session.download_slots))
+    return job
+
+
+async def download_status(session, download_id=None, wait_seconds=0, cancel=False):
+    if not 0 <= wait_seconds <= 290:
+        raise ValueError("wait_seconds must be between 0 and 290")
+    jobs = session.background_downloads
+    if download_id is None:
+        if cancel:
+            raise ValueError("cancelling a download requires its download_id")
+        return json.dumps({"jobs": [{"download_id": j.download_id, "filename": j.filename,
+                                     "status": j.state} for j in jobs.values()]})
+    if download_id not in jobs:
+        raise ValueError("unknown download_id for this browser")
+    job = jobs[download_id]
+    if cancel and not job.task.done():
+        job.stop.set()
+    return await job.answer(wait_seconds)
 
 
 async def _navigation_download(session, downloads_from, url: str, *, env=None) -> str:
@@ -2658,19 +2906,19 @@ async def _navigation_download(session, downloads_from, url: str, *, env=None) -
             if id(candidate) in taken:
                 continue
             taken.add(id(candidate))
-            got = await _finished_download(candidate, deadline, failures)
-            if got is not None:
-                directory = download_target(None, env=env)
-                saved, landed_url = await _keep_engine_download(directory, *got, env=env)
-                answer = {
-                    "saved": saved["path"], "filename": saved["filename"],
-                    "size": saved["size"],
-                    "mime": sniff_mime(saved["head"], saved["filename"]),
-                    "sha256": saved["sha256"], "from": "the browser's download",
-                    "url": landed_url or url, "notes": [], **remote_file(saved["path"])}
-                return (f"{url} answered with a file, not a page: the browser kept it and "
-                        f"stayed on {session.page().url}.\n"
-                        + json.dumps(answer, ensure_ascii=False))
+            directory = download_target(None, env=env)
+            job = _start_download_job(session, candidate, directory, _DownloadLimits.configured(),
+                                      env, {}, [])
+            await asyncio.wait([job.task], timeout=max(0, deadline - time.monotonic()))
+            if not job.task.done():
+                job.stop.set()
+                await asyncio.shield(job.task)
+                break
+            if job.transfer_failed:
+                failures.append(job.error)
+                continue
+            return (f"{url} answered with a file, not a page: the browser kept it and "
+                    f"stayed on {session.page().url}.\n" + await job.answer(0))
         await asyncio.sleep(_POLL_S)
     raise RuntimeError(
         f"{url} answered with a file, not a page, and the download did not finish within "
@@ -2680,26 +2928,16 @@ async def _navigation_download(session, downloads_from, url: str, *, env=None) -
 
 async def _arrival(session, landing: str, before: set, shown: list, deadline: float,
                    failures: list, *, page, pages_before: set, env=None,
-                   downloads_from=None):
+                   limits, directory):
     """Wait for the file: ("download", path) once the browser has saved one
-    and its size has held for a poll, ("engine", (download, path)) once the
-    engine took and finished one, or ("page", (body, response)) once the
+    and its size has held for a poll, or ("page", (body, response)) once the
     click showed a document and no saved copy followed it, or
     ("viewer", (body, name, url)) from a PDF viewer without a response."""
     sizes: dict = {}
     shown_at = None
     viewer_at: dict = {}
     tries = 0
-    taken: set = set()
     while time.monotonic() < deadline:
-        if downloads_from is not None:
-            for candidate in session.downloads_since(downloads_from):
-                if id(candidate) in taken:
-                    continue
-                taken.add(id(candidate))
-                got = await _finished_download(candidate, deadline, failures)
-                if got is not None:
-                    return "engine", got
         for path, size in landed(landing, before, env=env):
             if sizes.get(path) == size:
                 return "download", path
@@ -2708,6 +2946,10 @@ async def _arrival(session, landing: str, before: set, shown: list, deadline: fl
             shown_at = shown_at or time.monotonic()
             if time.monotonic() - shown_at >= SAVED_COPY_GRACE_S:
                 response = shown[-1]
+                length = _content_length(response)
+                if length is not None:
+                    limits.check_size(length)
+                    limits.check_space(_free_bytes(directory), length)
                 try:
                     async with asyncio.timeout(max(0, deadline - time.monotonic())):
                         await response.finished()
@@ -2743,7 +2985,9 @@ async def _arrival(session, landing: str, before: set, shown: list, deadline: fl
                 if shown or landed(landing, before, env=env):
                     break
                 try:
-                    got = await _pdf_viewer_data(candidate, deadline)
+                    got = await _pdf_viewer_data(candidate, deadline, limits, directory)
+                except _DownloadRefusal as exc:
+                    raise RuntimeError(str(exc)) from exc
                 except Exception as exc:
                     failures.append(f"{candidate.url}: {exc}".splitlines()[0][:200])
                     continue
@@ -2754,15 +2998,24 @@ async def _arrival(session, landing: str, before: set, shown: list, deadline: fl
     return None, None
 
 
+def _content_length(response):
+    value = response.headers.get("content-length", "")
+    if value.isascii() and value.isdecimal() and not response.headers.get("content-encoding"):
+        return int(value)
+    return None
+
+
 async def download(session, selector=None, x=None, y=None,
-                   timeout_seconds: float = 30, save_to=None, *, env=None) -> str:
+                   timeout_seconds: float = 30, save_to=None, max_bytes=None, *, env=None) -> str:
     """Click what hands over a file, and save the file it hands over."""
     by_point = x is not None or y is not None
     if bool(selector) == by_point or (by_point and (x is None or y is None)):
         raise ValueError("give either selector, or both x and y")
     if not 0 < float(timeout_seconds) <= DOWNLOAD_TIMEOUT_MAX_S:
         raise ValueError(f"timeout_seconds is above 0 and at most {DOWNLOAD_TIMEOUT_MAX_S}")
+    limits = _DownloadLimits.configured(max_bytes)
     directory = download_target(save_to, env=env)
+    limits.check_space(_free_bytes(directory))
     landing = getattr(session, "downloads", None)
     if not landing or not os.path.isdir(landing):
         raise RuntimeError("this browser was opened without a download directory; "
@@ -2774,18 +3027,35 @@ async def download(session, selector=None, x=None, y=None,
         before = set(os.listdir(dir_fd if dir_fd is not None else landing))
     shown: list = []
     failures: list = []
-    downloads_from = _download_mark(session)
+    lengths: dict[str, int] = {}
+    engine = asyncio.get_running_loop().create_future()
+    # Leave time for the MCP response even when the caller asks for all 300s.
+    deadline = time.monotonic() + min(float(timeout_seconds), 290)
+
+    def on_download(candidate):
+        if not engine.done():
+            tabs = [(p, p.url) for p in session.pages() if id(p) not in pages_before]
+            engine.set_result(_start_download_job(session, candidate, directory, limits, env, lengths, tabs))
+
+    def document_arrival():
+        return _arrival(session, landing, before, shown, deadline, failures, page=page,
+                        pages_before=pages_before, env=env, limits=limits, directory=directory)
 
     def on_response(response) -> None:
         with swallow("a response whose headers cannot be read is not a document"):
             target = response.frame.page
-            if ((target is page or id(target) not in pages_before)
-                    and _is_document(response)):
-                shown.append(response)
+            if target is page or id(target) not in pages_before:
+                length = _content_length(response)
+                if length is not None:
+                    lengths[response.url] = length
+                if _is_document(response):
+                    shown.append(response)
 
     context = page.context
     context.on("response", on_response)
+    session.download_started = on_download
     point = None
+    arrival = None
     try:
         if selector:
             try:
@@ -2798,11 +3068,27 @@ async def download(session, selector=None, x=None, y=None,
         else:
             point = await _point_target(page, float(x), float(y))
             await _press_at(page, float(x), float(y))
-        how, got = await _arrival(session, landing, before, shown,
-                                  time.monotonic() + float(timeout_seconds), failures,
-                                  page=page, pages_before=pages_before, env=env,
-                                  downloads_from=downloads_from)
+        if not engine.done():
+            arrival = asyncio.create_task(document_arrival())
+            await asyncio.wait([arrival, engine], return_when=asyncio.FIRST_COMPLETED)
+        if engine.done():
+            if arrival is not None:
+                arrival.cancel()
+                await asyncio.gather(arrival, return_exceptions=True)
+                arrival = None
+            job = engine.result()
+            try:
+                return await job.answer(max(0, deadline - time.monotonic()))
+            except RuntimeError:
+                if not job.transfer_failed:
+                    raise
+                failures.append(job.error)
+        how, got = await (arrival if arrival is not None else document_arrival())
     finally:
+        session.download_started = None
+        if arrival is not None:
+            arrival.cancel()
+            await asyncio.gather(arrival, return_exceptions=True)
         with swallow("a context already gone has no listener to remove"):
             context.remove_listener("response", on_response)
 
@@ -2825,49 +3111,43 @@ async def download(session, selector=None, x=None, y=None,
             + (". " + "; ".join(seen) if seen else "")
             + ". browser_snapshot shows what the click did instead")
 
-    if how == "engine":
-        saved, url = await _keep_engine_download(directory, *got, env=env)
-        declared = None
-    elif how == "download":
-        with closing(_read_chunks(got, env=env)) as chunks:
-            saved = save_download(directory, safe_filename(os.path.basename(got)), chunks, env=env)
-        if env is not None:
-            with _download_directory(landing, env) as dir_fd:
-                os.unlink(os.path.basename(got), dir_fd=dir_fd)
-        else:
-            with swallow("the browser's own copy goes with the browser either way"):
-                os.unlink(got)
+    if how == "download":
+        with _download_directory(landing, env) as dir_fd:
+            entry = got if dir_fd is None else os.path.basename(got)
+            initial = os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)
+            try:
+                limits.check_size(initial.st_size)
+                limits.check_space(_free_bytes(directory), initial.st_size)
+                with closing(_read_chunks(got, env=env)) as chunks:
+                    saved = save_download(directory, safe_filename(os.path.basename(got)), chunks,
+                                          env=env, limits=limits)
+            finally:
+                if os.path.samestat(initial, os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)):
+                    os.unlink(entry, dir_fd=dir_fd)
         url, declared = "", None
     elif how == "viewer":
         body, name, url = got
         declared = "application/pdf"
-        saved = save_download(directory, name, [body], env=env)
+        saved = save_download(directory, name, [body], env=env, limits=limits)
     else:
         body, response = got
         url, declared = response.url, response.headers.get("content-type")
         name = _response_name(response)
         if not os.path.splitext(name)[1]:
             name += mimetypes.guess_extension(sniff_mime(body[:16], name, declared)) or ""
-        saved = save_download(directory, name, [body], env=env)
+        saved = save_download(directory, name, [body], env=env, limits=limits)
 
     notes = []
     for opened in [p for p in session.pages() if id(p) not in pages_before]:
         # A tab the click opened only to show or start the file goes, so the
         # page a command drives is the one the click was made on again.
-        if opened.url in ("about:blank", url) or how in ("download", "engine"):
+        if opened.url in ("about:blank", url) or how == "download":
             with swallow("a tab the site already closed"):
                 await opened.close()
                 notes.append("closed the tab the file opened in")
     if how in ("page", "viewer") and page.url == url:
         notes.append("this page now shows the file; browser_navigate to leave it")
-    return json.dumps({
-        "saved": saved["path"], "filename": saved["filename"], "size": saved["size"],
-        "mime": sniff_mime(saved["head"], saved["filename"], declared),
-        "sha256": saved["sha256"],
-        "from": {"download": "the browser's download", "engine": "the browser's download",
-                 "page": "the document the page showed",
-                 "viewer": "the PDF the browser's viewer showed"}[how],
-        "url": url, "notes": notes, **remote_file(saved["path"])}, ensure_ascii=False)
+    return _download_result(saved, how, url, notes, declared)
 
 
 PRINT_TIMEOUT_MAX_S = 120

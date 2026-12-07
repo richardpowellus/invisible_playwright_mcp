@@ -16,6 +16,7 @@ from invisible_playwright_mcp.mcp import actions, server, session as session_mod
 from invisible_playwright_mcp.mcp.owners import Owners
 from invisible_playwright_mcp.mcp.work import Work
 from test_a_downloaded_file_is_kept import _Context, _Page, _Response
+from test_the_engines_download_is_kept import _EngineDownload, _artifact
 from test_owners import HANDLE_KEY, call, handle, identity, success, text
 
 
@@ -117,6 +118,52 @@ async def test_b_cannot_list_or_read_as_downloads_through_a_landing_symlink(owne
     assert str(a) not in text(refused)
     assert session_b.page().clicks == []
     assert not (b / "statement.pdf").exists()
+
+
+async def test_download_job_is_private_survives_idle_and_is_cancelled_on_close(owners, tmp_path):
+    directory = download_dir(await call("A", "browser_open"))
+    success(await call("B", "browser_open"))
+    entry = owners.entries["A"]
+    session = entry.work.session("main")
+    source = _artifact(tmp_path)
+    engine = _EngineDownload(source, delay=60)
+
+    async def start(page):
+        session._on_download(engine)
+
+    session.page().effect = start
+    pending = json.loads(success(await download("A", timeout_seconds=0.02, max_bytes=100)))
+    key = pending["download_id"]
+    job = session.background_downloads[key]
+    assert json.loads(success(await call("B", "browser_download_status"))) == {"jobs": []}
+    assert (await call("B", "browser_download_status", {"download_id": key, "cancel": True})).isError
+    entry.last_used -= owners.idle_seconds + 1
+    await owners.reap_idle()
+    states = json.loads(success(await call("A", "browser_download_status")))
+    assert states["jobs"] == [{"download_id": key, "filename": "Resume.pdf", "status": "in_progress"}]
+    success(await call("A", "browser_close"))
+    assert job.task.done() and engine.cancelled and engine.deleted and not source.exists()
+    assert not session.background_downloads and not list(directory.iterdir())
+
+
+async def test_background_save_rechecks_the_owner_destination_after_handoff(owners, tmp_path):
+    a = download_dir(await call("A", "browser_open"))
+    b = download_dir(await call("B", "browser_open"))
+    session = owners.entries["A"].work.session("main")
+    source = _artifact(tmp_path)
+    engine = _EngineDownload(source, delay=0.2)
+
+    async def start(page):
+        session._on_download(engine)
+
+    session.page().effect = start
+    target = a / "statements"
+    key = json.loads(success(await download("A", timeout_seconds=0.02, save_to=str(target))))["download_id"]
+    target.rmdir()
+    target.symlink_to(b, target_is_directory=True)
+    refused = await call("A", "browser_download_status", {"download_id": key, "wait_seconds": 1})
+    assert refused.isError and str(b) not in text(refused)
+    assert not (b / "Resume.pdf").exists() and not source.exists()
 
 
 async def test_download_directory_lifetime_preferences_and_handle_disclosure(owners):

@@ -529,6 +529,8 @@ class Work:
         self.report_gone(role, cause)
         session = self._open.pop(role, None)
         if session is not None:
+            if isinstance(session, StealthSession):
+                session.stop_downloads()
             masked.forget(session)
         self._launched.pop(role, None)
         return RuntimeError(GONE % role)

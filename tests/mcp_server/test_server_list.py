@@ -55,7 +55,7 @@ async def test_server_registers_expected_tools():
         # Added 2026-10-01: a file input took nothing any tool could give it,
         # so an upload was the end of the road - or a DataTransfer built in
         # script, which is the untrusted change this package exists to avoid.
-        "browser_upload_files", "browser_download",
+        "browser_upload_files", "browser_download", "browser_download_status",
         # Added 2026-11-06: window.print() wedged the browser, and a PDF of
         # the page is what a Print button was for.
         "browser_print_pdf", "browser_solve_captcha",

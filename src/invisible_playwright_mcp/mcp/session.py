@@ -19,12 +19,15 @@ import os
 import shutil
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable, TYPE_CHECKING
 
 from ..quiet import swallow
 from . import certificates, network, passkeys
 
 from invisible_playwright.async_api import InvisiblePlaywright, TargetClosedError
+
+if TYPE_CHECKING:
+    from .actions import DownloadJob
 
 
 class StealthSession:
@@ -67,6 +70,11 @@ class StealthSession:
         # numbered so a tool can ask for those after a point; see _on_download.
         self.download_events: deque = deque(maxlen=DOWNLOAD_EVENTS_KEPT)
         self.download_count = 0
+        self.download_started: Callable[[Any], None] | None = None
+        self.background_downloads: dict[str, DownloadJob] = {}
+        # path() occupies one of Juggler's four RPC workers until completion.
+        # Keep workers available for cancellation and other browser commands.
+        self.download_slots = asyncio.Semaphore(2)
         self.network = network.Network(network_limits)
         # The identity's own content-area size, remembered by
         # `actions.set_viewport` the first time it changes it, so a call with
@@ -367,6 +375,8 @@ class StealthSession:
     def _on_download(self, download) -> None:
         self.download_count += 1
         self.download_events.append((self.download_count, download))
+        if self.download_started is not None:
+            self.download_started(download)
 
     def downloads_since(self, count: int) -> list:
         """The engine's downloads numbered above `count`, oldest first."""
@@ -550,6 +560,10 @@ class StealthSession:
     # --- the end ----------------------------------------------------------------
 
     async def close(self) -> None:
+        self.stop_downloads()
+        if self.background_downloads:
+            await asyncio.wait([job.task for job in self.background_downloads.values()])
+        self.background_downloads.clear()
         self._dialog_arm = None
         self._dialogs.clear()
         self._dialog_unreported.clear()
@@ -579,6 +593,11 @@ class StealthSession:
         from .masked import forget
 
         forget(self)
+
+    def stop_downloads(self) -> None:
+        self.download_started = None
+        for job in self.background_downloads.values():
+            job.stop.set()
 
     def _forget_kept(self) -> None:
         """Remove what was kept for the browser, now that nothing can read it."""

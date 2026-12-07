@@ -1108,26 +1108,35 @@ async def browser_upload_files(selector: str, paths: list[str],
 @mcp.tool(annotations=_says("Download a file", destructive=True))
 async def browser_download(selector: str | None = None, x: float | None = None,
                            y: float | None = None, timeout_seconds: float = 30,
-                           save_to: str | None = None,
+                           save_to: str | None = None, max_bytes: int | None = None,
                            browser: Browser = None) -> str:
     """Click a link or button and keep the file it downloads or shows.
 
     Give `selector`, or `x` and `y` from browser_snapshot. Waits up to
-    `timeout_seconds` for a completed download or a shown document, including
-    a `blob:` PDF in the browser's viewer, and a blob link the page makes
-    after the click (fetch, then a hidden anchor). A fetch or XHR is not a
-    download.
-    A tab opened only for the file is closed again.
+    `timeout_seconds`. Blob links and viewer PDFs work; fetch/XHR is not a
+    download. A slow transfer returns in_progress and a download_id for
+    browser_download_status. File-only tabs close on success.
+    `max_bytes` defaults to 200 MiB; INVISIBLE_MCP_DOWNLOAD_MAX_BYTES sets
+    the ceiling (default 64 GiB). Checks disk space, reserving 2 GiB by default.
 
-    `save_to` is an absolute directory, made if missing, inside
-    INVISIBLE_MCP_DOWNLOAD_DIRS; omitted uses the first root. With no roots,
-    downloads are off. Owner mode permits only your reported `download dir`.
-    Never overwrites. Refuses empty or incomplete files. Answers JSON with
-    saved, filename, size, mime, sha256, url, from and notes, plus host,
-    fetch and where when the file is on another machine than yours: then
-    copy it with `fetch`, never open `saved` locally."""
+    `save_to` is a directory under INVISIBLE_MCP_DOWNLOAD_DIRS (default: first
+    root; no roots disables downloads). Owner mode uses only your download dir.
+    Never overwrites or keeps empty or incomplete files. Saved-file JSON has
+    saved, filename, size, mime, sha256, url, from and notes. For remote files,
+    use `fetch` to copy from `host`; do not open `saved` locally."""
     return await _work().acting(actions.download, selector, x, y, timeout_seconds,
-                                save_to, role=browser)
+                                save_to, max_bytes, role=browser)
+
+
+@mcp.tool(annotations=_says("Check or cancel a download", destructive=True, open_world=False))
+async def browser_download_status(download_id: str | None = None, wait_seconds: float = 0,
+                                  cancel: bool = False, browser: Browser = None) -> str:
+    """List this browser's downloads, or check one by download_id. Wait 0 to
+    290 seconds for the saved-file JSON; otherwise get in_progress with byte
+    counts. Set cancel=true to stop that download and discard its partial file.
+    Results and errors remain available until the browser closes."""
+    return await _work().reading(actions.download_status, download_id, wait_seconds, cancel,
+                                 role=browser)
 
 
 @mcp.tool(annotations=_says("Save the page as a PDF", open_world=False))

@@ -169,8 +169,10 @@ between what the browser says it is and where it appears to be.
 | `STEALTHFOX_PASSKEY_ENGINE_ROOT` | Fork-only. Where the hard-linked engine copies carrying the authenticator bridge are built (default `passkey-engines` beside the engine cache). Must be on the engine cache's file system for hard links; otherwise files are copied. |
 | `INVISIBLE_MCP_HOST_MANAGED` | `1` for a host that opens/closes its own browser and gives its model only page tools. Instructions contain only page rules, `browser` is hidden from tool schemas, and `support` is refused. Cannot be combined with `STEALTHFOX_OWNER_MODE=mcpd`. |
 | `STEALTHFOX_MAX_BROWSERS` | Owner mode's process-wide browser capacity, including pending launches and closes; default 2. |
-| `STEALTHFOX_OWNER_IDLE_SECONDS` | Idle owner expiry; default 900 seconds. Active background typing is not idle. |
+| `STEALTHFOX_OWNER_IDLE_SECONDS` | Idle owner expiry; default 900 seconds. Active background typing and downloads are not idle. |
 | `INVISIBLE_MCP_DOWNLOAD_DIRS` | Absolute canonical download roots, separated by the platform path separator. Empty means downloads are off. |
+| `INVISIBLE_MCP_DOWNLOAD_MAX_BYTES` | Positive integer ceiling for a download, default 64 GiB. A call without `max_bytes` allows the smaller of 200 MiB and this ceiling. |
+| `INVISIBLE_MCP_DOWNLOAD_RESERVE_BYTES` | Free space to preserve while downloading, default 2 GiB. Nonnegative integer in bytes. |
 | `INVISIBLE_MCP_FILE_HOST` | The ssh name callers reach this machine by, for a server its callers reach over HTTP from other machines. Set, every answer naming a file or directory says which machine it is on and how to copy it: `browser_download` and `browser_network(to_file=true)` add `host`, `fetch` (an `scp` command) and `where`; `browser_open`/`browser_status` add `files host:`, `upload with:` and `fetch with:` lines after the directory lines. Unset (the default) means callers share this disk and nothing is added. |
 | `INVISIBLE_MCP_HOME` | Where saved sessions are kept. Defaults to `%APPDATA%/invisible-playwright-mcp` on Windows, `~/Library/Application Support/invisible-playwright-mcp` on macOS and `$XDG_DATA_HOME/invisible-playwright-mcp` on Linux. A directory left by the previous name is moved onto this one the first time the command runs, once, and the move is printed. Set it to put them on another disk. |
 
@@ -185,7 +187,7 @@ a browser gets when nobody says anything.
 `browser_take_screenshot`, `browser_watch`, `browser_click`, `browser_click_at`,
 `browser_drag`, `browser_type`, `browser_solve_captcha`, `browser_select_option`,
 `browser_press_key`,
-`browser_upload_files`, `browser_download`, `browser_print_pdf`, `browser_evaluate`,
+`browser_upload_files`, `browser_download`, `browser_download_status`, `browser_print_pdf`, `browser_evaluate`,
 `browser_network`, `browser_network_clear`, `browser_set_viewport`,
 `browser_handle_dialog`,
 `browser_cookies_export` (fork-only, credential-bearing), `browser_passkey` (fork-only).
@@ -660,7 +662,7 @@ catches only the listed plain forms, just as password masking today is not an
 evaluation sandbox. Presence reads and capture are not an atomic page operation.
 Keep engine/RPC payload tracing disabled.
 
-`browser_download(selector=..., x=..., y=..., timeout_seconds=30, save_to=...)`
+`browser_download(selector=..., x=..., y=..., timeout_seconds=30, save_to=..., max_bytes=...)`
 clicks a selector or a point and saves a completed browser download or shown
 document, including a `blob:` PDF in the browser's viewer, even after its URL
 is revoked. The viewer's loaded PDF bytes are read when no saved file or
@@ -668,9 +670,17 @@ response body arrives; its Save button also works through this path.
 Fetch/XHR responses and other existing tabs are not candidates.
 `save_to` is an absolute directory within a configured root; it is created if
 missing. Names are sanitized, existing files are never overwritten, empty files
-are refused, and size and SHA-256 are verified after flushing. A new tab used
+are refused, and size and SHA-256 are verified. A new tab used
 only for the file is closed. The result is JSON with `saved`, `filename`,
 `size`, `mime`, `sha256`, `url`, `from`, and `notes`.
+
+Engine downloads are monitored from the start: the size limit and disk reserve
+apply even when no Content-Length is available. On the same filesystem the
+server hashes and links the completed inode before removing the original; on
+different filesystems it checks space for a full copy, then verifies that copy.
+A download still running at the deadline returns `status: "in_progress"`,
+`download_id`, `bytes_so_far` and `free_bytes`. No `saved` path or `fetch`
+command is issued until completion. Closing the browser cancels pending jobs.
 
 | Tool | Arguments | What it does |
 |---|---|---|
@@ -681,6 +691,7 @@ only for the file is closed. The result is JSON with `saved`, `filename`,
 | `browser_select_option` | `selector`, `value` | Chooses an option in a `<select>`, by its visible label or by its value. |
 | `browser_upload_files` | `selector`, `paths` | Attaches local files to a file input the way a person picks them: the input, or the button or label that opens its chooser, is clicked with the real pointer and the chooser is answered with `paths`. A hidden input is opened by clicking its label, and one with no label is refused with a request for the button that opens it: a hidden input is never fed files no click opened. The chooser is answered after the time a person takes to pick a file. Off unless `INVISIBLE_MCP_UPLOAD_DIRS` names the directories files may come from (absolute, separated by `:`, `;` on Windows); a path must be a regular file inside one of them, under no hidden directory, at most 50 MB, and on Windows never an alternate data stream (`a.pdf:Zone.Identifier`). The private copies sent to the browser are removed when it closes. |
 | `browser_print_pdf` | `filename`, `save_to`, `timeout_seconds` (default 30, at most 120) | Prints the page to a PDF the way the browser's own Print does (print styles, page breaks, header and footer) and keeps it like `browser_download`: same `save_to` rules, never overwrites, JSON with `saved`, `filename`, `size`, `mime`, `sha256`, `url`, `from`. See [printing](#printing). |
+| `browser_download_status` | `download_id`, `wait_seconds` (0 to 290), `cancel` | Without an ID, lists this browser's jobs. With an ID, returns progress, the saved-file result, or an error. `cancel=true` stops the job and deletes the partial file. Results can be read again until the browser closes. |
 | `browser_press_key` | `key` | Presses a key on whatever has focus: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Control+a`, or a single character. |
 | `browser_set_viewport` | `width`, `height` (both or neither) | Resizes the page's content area to that many CSS pixels, for responsive checks; neither restores the browser's own size. Answers JSON with the size the page now reads, the window and the screen. Larger than the browser's own screen is refused. See [resizing the page](#resizing-the-page). |
 | `browser_evaluate` | `expression` | Runs JavaScript to **read** from the page and returns the result as JSON: a computed style, a value held in a framework's state, the length of a list. |

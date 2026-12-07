@@ -220,8 +220,14 @@ shown document, including a `blob:` PDF in the browser's viewer, not a page's
 fetch/XHR. Set `INVISIBLE_MCP_DOWNLOAD_DIRS`
 to absolute canonical directories, separated by the platform's path separator.
 `save_to` is a directory inside those roots (only the caller's private directory
-in owner mode). Empty files and incomplete responses are refused; saved files
-are flushed and their size and SHA-256 read back before success. Firefox's
+in owner mode). `max_bytes` defaults to 200 MiB and can be raised up to
+`INVISIBLE_MCP_DOWNLOAD_MAX_BYTES` (default 64 GiB). Downloads keep
+`INVISIBLE_MCP_DOWNLOAD_RESERVE_BYTES` free (default 2 GiB). On the same
+filesystem the verified engine file is moved without making a second copy.
+If the tool returns `in_progress`, call `browser_download_status(download_id=...,
+wait_seconds=...)` to collect it, or pass `cancel=true` to discard the partial
+file. Omit the ID to list this browser's jobs. Empty files and incomplete
+responses are refused; successful downloads report size and SHA-256. Firefox's
 randomly named `.part` files keep a landing directory pending until completion.
 Downloads work on Windows and POSIX; owner mode itself requires POSIX locks.
 

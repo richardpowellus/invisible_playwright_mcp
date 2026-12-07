@@ -153,6 +153,15 @@ def test_a_file_over_the_limit_leaves_nothing_behind(root, monkeypatch):
     assert list(root.iterdir()) == []
 
 
+def test_streaming_writes_keep_the_disk_reserve(root, monkeypatch):
+    monkeypatch.setenv("INVISIBLE_MCP_DOWNLOAD_RESERVE_BYTES", "10")
+    available = iter([14, 11])
+    monkeypatch.setattr(actions, "_free_bytes", lambda _: next(available))
+    with pytest.raises(ValueError, match="10-byte reserve"):
+        actions.save_download(str(root), "big.bin", [b"abc", b"de"])
+    assert list(root.iterdir()) == []
+
+
 def test_a_file_still_being_written_has_not_landed(tmp_path):
     (tmp_path / "old.pdf").write_bytes(b"x")
     before = {"old.pdf"}
@@ -483,6 +492,23 @@ def test_pdf_viewer_data_over_the_limit_is_refused(env, monkeypatch):
     assert list(root.iterdir()) == []
 
 
+@pytest.mark.parametrize("mode", ["viewer", "response", "landing"])
+def test_per_call_limit_also_applies_to_non_engine_files(env, monkeypatch, mode):
+    root, landing = env
+    monkeypatch.setattr(actions, "DOWNLOAD_MAX_BYTES", 4)
+    monkeypatch.setattr(actions, "SAVED_COPY_GRACE_S", 0)
+    async def opens(page):
+        if mode == "viewer":
+            page.session.extra.append(_Viewer(page.session, data=PDF))
+        elif mode == "response":
+            for fn in page.context.listeners:
+                fn(_Response("https://example.test/doc.pdf", {"content-type": "application/pdf"}, PDF))
+        else:
+            (landing / "doc.pdf").write_bytes(PDF)
+    out = _download(_Session(landing, opens), selector="#pdf", max_bytes=len(PDF))
+    assert Path(out["saved"]).read_bytes() == PDF
+
+
 @pytest.mark.parametrize("name,url,want", [
     ("../../report", "blob:https://bank.example/id", "report.pdf"),
     ("", "https://bank.example/Aug%202026?token=1", "Aug 2026.pdf"),
@@ -614,6 +640,16 @@ def test_a_refused_destination_clicks_nothing(env, tmp_path):
     with pytest.raises(PermissionError):
         _download(s, selector="#aug", save_to=str(tmp_path / "elsewhere"))
     assert s.page().clicks == []
+
+
+def test_a_full_destination_clicks_nothing(env, monkeypatch):
+    _, landing = env
+    monkeypatch.setenv("INVISIBLE_MCP_DOWNLOAD_RESERVE_BYTES", "10")
+    monkeypatch.setattr(actions, "_free_bytes", lambda _: 9)
+    session = _Session(landing, None)
+    with pytest.raises(ValueError, match="insufficient disk space"):
+        _download(session, selector="#dl")
+    assert session.page().clicks == []
 
 
 @pytest.mark.parametrize("kw", [{}, {"selector": "#a", "x": 1, "y": 2}, {"x": 1},
