@@ -161,7 +161,11 @@ async def test_navigation_during_solver_does_not_type(solvers):
     loop = asyncio.get_running_loop()
 
     def changed(png, *, module, case_sensitive):
-        loop.call_soon_threadsafe(session.current.identity.update, {"origin": 2})
+        # Wait until the loop has applied the change: a fire-and-forget
+        # call_soon_threadsafe raced the solver's own return under load.
+        async def navigate():
+            session.current.identity.update({"origin": 2})
+        asyncio.run_coroutine_threadsafe(navigate(), loop).result(5)
         return "answer"
 
     solvers[0].solve_image_text = changed
