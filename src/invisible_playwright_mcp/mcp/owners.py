@@ -755,6 +755,11 @@ class Owners:
                                           for rec in entry.work._typing.values()):
                 continue
             async with entry.lock:
+                if not entry.ended and any(
+                        not job.task.done() for session in entry.work._open.values()
+                        for job in getattr(session, "background_downloads", {}).values()):
+                    entry.last_used = self.clock()
+                    continue
                 idle_for = self.clock() - entry.last_used
                 if not entry.ended and idle_for < self.idle_seconds:
                     continue

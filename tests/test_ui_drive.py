@@ -268,7 +268,7 @@ EXPECTED_TOOLS = {
     "browser_handle_dialog",
     "browser_evaluate", "browser_select_option", "browser_upload_files", "browser_download",
     "browser_network", "browser_network_clear", "browser_set_viewport",
-    "browser_print_pdf", "browser_cookies_export",
+    "browser_print_pdf", "browser_cookies_export", "browser_download_status",
 }
 
 
