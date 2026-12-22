@@ -181,6 +181,7 @@ const VERB = {
   browser_network:['Reading network','Read network'],
   browser_network_clear:['Clearing network history','Cleared network history'],
   browser_cookies_export:['Exporting credentials','Exported credentials'],
+  browser_cookies_import:['Restoring credentials','Restored credentials'],
   browser_passkey:['Using the passkey authenticator','Used the passkey authenticator'],
   browser_set_viewport:['Resizing the page','Resized the page']
 };

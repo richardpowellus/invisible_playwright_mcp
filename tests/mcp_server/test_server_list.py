@@ -63,6 +63,8 @@ async def test_server_registers_expected_tools():
         # Added 2026-12-02: Google Admin's step-up offers only a passkey;
         # this drives the browser's own virtual authenticator (passkeys.py).
         "browser_passkey",
+        # Added 2026-12-22: Chase treats every empty browser as a new device.
+        "browser_cookies_import",
     }
     # EXACT, not a subset. `expected <= names` passed while a tool nobody
     # meant to publish sat in the list, and the surface of an MCP server is

@@ -56,6 +56,7 @@ from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from . import __version__, actions, cookies, masked, network, passkeys, plan, store
+from . import cookies as cookie_jar  # browser_cookies_import has a parameter named cookies
 from .. import env as environment
 from ..engine import Engine
 from ..link import answer_of
@@ -138,9 +139,10 @@ class BrowserMCP(FastMCP):
         windows: list[set[masked.MaskPattern]] = []
         log_token = _result_windows.set(())
         exporting = request.params.name == cookies.TOOL
-        export_token = cookies.active.set(exporting)
+        carries_cookies = request.params.name in cookies.TOOLS
+        export_token = cookies.active.set(carries_cookies)
         payload_token = cookies.result.set(None)
-        if exporting:
+        if carries_cookies:
             redact_sdk_logs(_redact_log)
 
         delegated = []
@@ -205,6 +207,8 @@ class BrowserMCP(FastMCP):
         if name == cookies.TOOL:
             # FastMCP otherwise coerces JSON strings into lists and ignores extra keys.
             _cookie_export_arguments(arguments)
+        elif name == cookies.IMPORT_TOOL:
+            cookies.import_arguments(arguments, _delegated_call.get())
         try:
             return await super().call_tool(name, arguments)
         except ToolError as exc:
@@ -688,6 +692,23 @@ async def browser_cookies_export(browser_handle: str, origins: list[str]) -> str
 
 
 mcp._tool_manager.get_tool(cookies.TOOL).parameters = cookies.ExportArguments.model_json_schema()
+
+
+@mcp.tool(annotations=_says("Restore browser cookies (credentials)", destructive=True,
+                            open_world=False), structured_output=False)
+async def browser_cookies_import(cookies: list[dict], browser: Browser = None) -> str:
+    """Put cookies back into a browser, so a site knows it again (fork-only).
+
+    Refused unless the call is delegated (the fill handle in _meta, from a
+    trusted credential filler such as the chase server). Takes 1..200 cookies
+    in browser_cookies_export's shape, only for domains on
+    STEALTHFOX_COOKIE_EXPORT_DELEGATED_DOMAINS, all or none. Answers how many
+    were set, never a value; long values are masked from every later result.
+    """
+    given = cookie_jar.import_arguments({"cookies": cookies, "browser": browser},
+                                        _delegated_call.get())
+    # Encoded after `reading`, which puts dialog news in front of a string.
+    return json.dumps(await _work().reading(cookie_jar.import_, given, role=browser))
 
 
 @mcp.tool(annotations=_says("Use this browser's passkey authenticator", destructive=True,
