@@ -190,7 +190,7 @@ a browser gets when nobody says anything.
 `browser_upload_files`, `browser_download`, `browser_download_status`, `browser_print_pdf`, `browser_evaluate`,
 `browser_network`, `browser_network_clear`, `browser_set_viewport`,
 `browser_handle_dialog`,
-`browser_cookies_export` (fork-only, credential-bearing), `browser_passkey` (fork-only).
+`browser_cookies_export` (fork-only, credential-bearing), `browser_cookies_import` (fork-only, delegated only), `browser_passkey` (fork-only).
 
 Tool names mirror the Microsoft Playwright MCP, so prompts written for it work
 here too, with one deliberate departure: **there are no tab tools.** Three
@@ -541,6 +541,18 @@ masked-fill guards still refuse if a registered value is on the page, and
 watch reads discard cached frames before checking. The same plain-form
 limitation as masked fills applies: this is not a sandbox against page code
 computing other encodings of a value.
+
+### Restoring cookies (fork-only)
+
+`browser_cookies_import(cookies, browser=None)` puts exported cookies back into
+a browser, so a site recognises it instead of treating every ephemeral browser
+as a new device. It is refused unless the call is delegated (the browser's fill
+handle in `_meta`), so the agent driving a browser can never call it. `cookies`
+is 1..200 objects exactly as `browser_cookies_export` returns them, at most
+256 KiB. Every domain must be on `STEALTHFOX_COOKIE_EXPORT_DELEGATED_DOMAINS`,
+every path `/`, and none expired; one bad cookie refuses the whole call. The
+answer is `{"imported": n}`. Values of 16+ characters are masked from that
+browser's later results before the engine receives them.
 
 ### Printing
 

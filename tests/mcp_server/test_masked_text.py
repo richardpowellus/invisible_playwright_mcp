@@ -337,6 +337,8 @@ async def test_every_registered_tool_and_a_new_tool_pass_the_result_boundary(
 
         capability = handle(await call("A", "browser_status"))
         for tool in server.mcp._tool_manager.list_tools():
+            if tool.name == "browser_cookies_import":
+                continue  # refused before it runs without a handle: test_cookies_import.py
             # Keep the SDK's normalization/error path; only replace the operation.
             stub = Tool.from_function(answer, name=tool.name)
             monkeypatch.setattr(tool, "fn_metadata", stub.fn_metadata)

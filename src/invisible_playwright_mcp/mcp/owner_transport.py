@@ -118,7 +118,7 @@ class CapabilityRedactor(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if cookies.active.get():
-            record.msg, record.args = "MCP cookie export message (redacted)", ()
+            record.msg, record.args = "MCP cookie message (redacted)", ()
             record.exc_info = record.exc_text = None
             record.stack_info = None
             return True
@@ -130,8 +130,8 @@ class CapabilityRedactor(logging.Filter):
         if record.stack_info:
             text += "\n" + record.stack_info
         original = text
-        if cookies.TOOL in text or ("exported_at" in text and "cookies" in text):
-            text = "MCP cookie export message (redacted)"
+        if any(tool in text for tool in cookies.TOOLS) or ("exported_at" in text and "cookies" in text):
+            text = "MCP cookie message (redacted)"
         elif "browser_type" in text or "mask_value" in text:
             text = "MCP typing message (redacted)"
         elif HANDLE_KEY in text:
