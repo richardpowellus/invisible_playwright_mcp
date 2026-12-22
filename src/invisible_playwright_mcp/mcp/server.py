@@ -707,7 +707,8 @@ async def browser_cookies_import(cookies: list[dict], browser: Browser = None) -
     """
     given = cookie_jar.import_arguments({"cookies": cookies, "browser": browser},
                                         _delegated_call.get())
-    return await _work().reading(cookie_jar.import_, given, role=browser)
+    # Encoded after `reading`, which puts dialog news in front of a string.
+    return json.dumps(await _work().reading(cookie_jar.import_, given, role=browser))
 
 
 @mcp.tool(annotations=_says("Use this browser's passkey authenticator", destructive=True,

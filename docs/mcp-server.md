@@ -551,7 +551,8 @@ handle in `_meta`), so the agent driving a browser can never call it. `cookies`
 is 1..200 objects exactly as `browser_cookies_export` returns them, at most
 256 KiB. Every domain must be on `STEALTHFOX_COOKIE_EXPORT_DELEGATED_DOMAINS`,
 every path `/`, and none expired; one bad cookie refuses the whole call. The
-answer is `{"imported": n}`. Values of 16+ characters are masked from that
+answer is `{"imported": n}`; a nameless cookie, which the engine cannot set, is
+left out and not counted. Values of 16+ characters are masked from that
 browser's later results before the engine receives them.
 
 ### Printing

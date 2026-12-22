@@ -83,7 +83,7 @@ async def test_only_the_delegated_list_opens_the_way_in(opened, monkeypatch):
 @pytest.mark.parametrize("bad", [
     {"domain": ".evilchase.com"}, {"domain": ".com"}, {"domain": "chase.com.evil.com"},
     {"domain": "127.0.0.1"}, {"domain": ""}, {"path": "/private"}, {"expires": 1.0},
-    {"expires": CANARY}, {"expires": float("inf")}, {"name": ""}, {"value": 1},
+    {"expires": CANARY}, {"expires": float("inf")}, {"name": None}, {"value": 1},
     {"http_only": "yes"}, {"same_site": "none"}, {"extra": CANARY},
 ])
 async def test_one_bad_cookie_refuses_them_all_without_repeating_any(opened, bad):
@@ -137,6 +137,16 @@ async def test_an_engine_failure_says_nothing_about_the_cookies(opened, caplog, 
     assert not cookies.active.get()
 
 
+async def test_a_nameless_cookie_is_left_out_and_not_counted(opened):
+    assert json.loads(success(await restore(opened, [cookie(name=""), cookie()]))) == {"imported": 1}
+    assert [c["name"] for c in opened[2].add_cookies.await_args.args[0]] == ["device"]
+
+
+async def test_dialog_news_stays_out_of_the_answer(opened):
+    opened[1].dialog_news = lambda: "dialog: hello"
+    assert json.loads(success(await restore(opened))) == {"imported": 1}
+
+
 async def test_a_support_handle_restores_the_support_browser_only(opened, owners):
     support = handle(await call("A", "browser_open", {"browser": "support"}))
     context = Context()
@@ -158,7 +168,10 @@ async def test_a_new_browser_holds_what_another_exported(monkeypatch):
     if os.environ.get("STEALTHFOX_BINARY"):
         options["binary_path"] = os.environ["STEALTHFOX_BINARY"]
     origin = "https://secure.chase.com"
-    given = [cookie(), cookie(name="plain", value="v", http_only=False, same_site="Lax")]
+    given = [cookie(name="", value="nameless"), cookie(),
+             # What export says of a cookie set with no SameSite and no Secure.
+             cookie(name="noattr", value="v", http_only=False, secure=False),
+             cookie(name="plain", value="v", http_only=False, same_site="Lax")]
     for _ in range(2):  # the second round imports what the first browser exported
         session = StealthSession(**options)
         await session.start()
@@ -167,6 +180,7 @@ async def test_a_new_browser_holds_what_another_exported(monkeypatch):
             await cookies.import_(session, cookies.import_arguments({"cookies": given}, True))
             hosts, suffixes = cookies.allowed_origins([origin], delegated=True)
             back = json.loads(await cookies.export(session, [origin], hosts, suffixes))["cookies"]
+            given = [c for c in given if c["name"]]
         finally:
             await session.close()
         assert [{k: c[k] for k in c if k != "expires"} for c in sorted(back, key=lambda c: c["name"])] == \

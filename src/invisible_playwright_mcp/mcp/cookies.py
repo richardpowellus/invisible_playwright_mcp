@@ -66,7 +66,7 @@ class _ImportedCookie(BaseModel):
     """One cookie as `export` returns it, every field required."""
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True,
                               allow_inf_nan=False)
-    name: str = Field(min_length=1)
+    name: str  # may be empty, as in an export; import_ leaves those out
     value: str
     domain: str
     path: Literal["/"]
@@ -199,7 +199,9 @@ def import_arguments(arguments: dict, delegated: bool) -> list[_ImportedCookie]:
     return given
 
 
-async def import_(session, given: list[_ImportedCookie]) -> str:
+async def import_(session, given: list[_ImportedCookie]) -> dict:
+    # The engine drops a nameless cookie without saying so; do not count it.
+    given = [c for c in given if c.name]
     # Masked before the browser holds them, so no read can come first.
     values = masked.registry(session)
     for cookie in given:
@@ -216,4 +218,4 @@ async def import_(session, given: list[_ImportedCookie]) -> str:
     except Exception:
         # Engine diagnostics can contain the cookies.
         raise ExportError(IMPORT_FAILED) from None
-    return json.dumps({"imported": len(given)})
+    return {"imported": len(given)}
