@@ -5,9 +5,10 @@ and `browser_solve_captcha` knew only typed text and reCAPTCHA. A token from a
 service does not fit Arkose: the page's completion callback lives in the
 closure given to `enforcement.setConfig`, and the puzzle is bound to this
 browser's session and address. hCaptcha has no token service left at all. What
-both have is a picture and an instruction, so the picture goes to 2Captcha
-(their model first, a person when it is unsure), the answer comes back as
-points, and the points are clicked here with the real pointer.
+both have is a picture and an instruction, so the picture goes to 2Captcha,
+where a human always solves it (confirmed by phone with the service, 2026-12-24),
+the answer comes back as points, and the points are clicked here with the real
+pointer.
 
 `next_selector` is for the puzzles that show one candidate at a time behind an
 arrow. Every candidate is photographed by going once round, they are sent as
