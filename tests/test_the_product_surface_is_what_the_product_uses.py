@@ -300,7 +300,8 @@ def test_the_gate_is_looking_at_the_whole_package():
     # Download limits add three checks/messages, DownloadJob four lifecycle
     # methods, and StealthSession.stop_downloads stops work before teardown.
     # Upstream 0.74 adds the walked document and the answers' state: 157.
-    assert methods <= 157, "%d methods judged; the exclusions have stopped applying" % methods
+    # A human-solved puzzle adds five _Puzzle methods: 162.
+    assert methods <= 162, "%d methods judged; the exclusions have stopped applying" % methods
     reached = set()
     for text in sources.values():
         reached.update(_on_an_object(ast.parse(text), known))

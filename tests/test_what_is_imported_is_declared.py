@@ -38,6 +38,7 @@ PYPROJECT = ROOT / "pyproject.toml"
 #: Index name -> the module names that installing it provides, listed only where
 #: the two differ. Everything else imports under its own name.
 PROVIDES = {
+    "pillow": {"PIL"},
     "invisible-playwright": {"invisible_playwright"},
     "python-dotenv": {"dotenv"},
 }

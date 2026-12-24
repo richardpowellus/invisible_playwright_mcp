@@ -343,8 +343,11 @@ says the browser is gone, call browser_open again and carry on."""
 # pressed on the page never reaches the browser's own shortcuts, so a
 # navigation is the way, and one to the page's own address loads it again.
 PAGE_RULES = """Drive the page the way a person would. Interactions go through
-the real pointer and the real keyboard, except browser_solve_captcha's reCAPTCHA
-mode, which delivers a service token to the widget's response and callback.
+the real pointer and the real keyboard, except browser_solve_captcha's
+token modes, which deliver a service token to the widget's response and callback.
+
+A CAPTCHA is for browser_solve_captcha: do not stop at one or ask the user to
+solve it.
 
 Dialogs are never dismissed silently: to accept one, arm browser_handle_dialog
 then do the action. Image results leave dialog news for the next text result
@@ -1094,28 +1097,33 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
 
 
 @mcp.tool(annotations=_says("Solve a CAPTCHA", destructive=True))
-async def browser_solve_captcha(kind: Literal["image", "recaptcha"] = "image",
+async def browser_solve_captcha(kind: Literal["image", "recaptcha", "turnstile", "human"] = "image",
                                 image_selector: str | None = None,
                                 input_selector: str | None = None,
                                 submit_selector: str | None = None,
                                 module: str | None = None,
                                 case_sensitive: Annotated[bool, Field(strict=True)] = False,
                                 frame: FrameChain = None,
-                                browser: Browser = None) -> str:
-    """Solve a CAPTCHA using CapSolver, which must be provisioned on the server.
+                                browser: Browser = None,
+                                instruction: str | None = None,
+                                next_selector: str | None = None,
+                                drag: Annotated[bool, Field(strict=True)] = False) -> str:
+    """Solve a CAPTCHA with a paid service. No mode confirms acceptance: snapshot after.
 
-    Image mode requires input_selector. Give image_selector or let it detect
-    an unambiguous nearby CAPTCHA image. It sends a guarded image capture to
-    CapSolver, types the answer with real keys, and clicks submit_selector
-    with the real pointer if given. module and case_sensitive are CapSolver
-    image options. frame is the snapshot's frame chain.
-
-    reCAPTCHA mode detects the widget and injects its service token and invokes
-    its callback; it does not explicitly submit. It does not use selectors or frame.
-    Neither mode confirms acceptance: snapshot the page afterwards."""
+    image: letters to type into input_selector; image_selector is detected when
+    unambiguous. module and case_sensitive are CapSolver options.
+    recaptcha, turnstile: delivers a token; no selectors or frame. Fill the form
+    first, then submit with browser_click.
+    human: a puzzle solved by looking (Arkose/FunCaptcha, hCaptcha).
+    image_selector is the puzzle, only the puzzle: its picture goes to 2Captcha.
+    instruction is its task in plain words. The points chosen are clicked. For an
+    arrow that shows one candidate at a time (rotate the object), pass it as
+    next_selector; the chosen one is left showing. To move a piece, pass
+    drag=true. Up to 4 minutes; one call per puzzle or piece.
+    frame is the snapshot's frame chain."""
     return await _work().acting(
         actions.solve_captcha, kind, image_selector, input_selector, submit_selector,
-        module, case_sensitive, frame, role=browser)
+        module, case_sensitive, frame, instruction, next_selector, drag, role=browser)
 
 
 @mcp.tool(annotations=_says("Choose a dropdown option", destructive=True))
