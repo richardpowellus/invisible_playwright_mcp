@@ -22,9 +22,9 @@ from urllib.parse import urlsplit
 
 import anyio
 
-from invisible_playwright.async_api import TargetClosedError
+from invisible_playwright.async_api import Error, TargetClosedError
 
-from . import DEFAULT_BROWSER_ID, GONE, SUPPORT_BROWSER_ID, actions, masked, plan
+from . import DEFAULT_BROWSER_ID, GONE, SUPPORT_BROWSER_ID, actions, masked, plan, security_state
 from .session import StealthSession
 from .owner_instances import Instances
 from .work import Work
@@ -60,6 +60,12 @@ EXIT_CLOSE_SECONDS = 3.0
 #: How long the sweep waits for a browser it believes has exited to say why.
 EXITED_ROUND_TRIP_SECONDS = 5.0
 _delegated_call: ContextVar[bool] = ContextVar("browser_fill_delegated", default=False)
+
+
+INTERMEDIATES_PENDING = (
+    "This browser is new and has not downloaded Mozilla's intermediate certificates yet, which "
+    "a site that sends an incomplete chain needs. Firefox does that about two minutes after "
+    "browser_open: navigate again then. If it still fails, the certificate is not trusted.")
 
 
 class CapacityExhausted(RuntimeError):
@@ -372,7 +378,16 @@ class OwnerWork(Work):
             # Downloads off: navigation still works, and a file it meets is
             # refused with "downloads are off" by download_target.
             env = {actions.DOWNLOAD_DIRS_ENV: ""}
-        return await actions.navigate(session, *args, **kwargs, env=env)
+        try:
+            return await actions.navigate(session, *args, **kwargs, env=env)
+        except Error as exc:
+            profile = next((self.profiles.get(role) for role, each in self._open.items()
+                            if each is session), None)
+            if ("SEC_ERROR_UNKNOWN_ISSUER" in str(exc) and "accept_lan_certs" not in str(exc)
+                    and profile is not None
+                    and not await asyncio.to_thread(security_state.imported, profile)):
+                raise type(exc)(str(exc) + "\n" + INTERMEDIATES_PENDING) from exc
+            raise
 
     async def _print_pdf(self, session, *args, **kwargs) -> str:
         env = self._download_env()
@@ -411,6 +426,7 @@ class OwnerWork(Work):
             self._ensure_upload_dir()
             self._ensure_download_dir()
             settings["profile_dir"] = str(directory)
+            await self._seed_security_state(directory, settings.get("binary_path"))
             # Even with browser_download disabled, spontaneous downloads stay
             # inside this owner's ephemeral profile, never a shared temp pool.
             settings["download_root"] = str(self.download_dir or directory)
@@ -424,6 +440,23 @@ class OwnerWork(Work):
                 await self._drop(role)
             raise
         return session
+
+    async def _seed_security_state(self, directory: Path, binary_path: str | None) -> None:
+        root = Path(tempfile.gettempdir()).resolve()
+
+        def seed() -> None:
+            if security_state.saved(root):
+                from invisible_playwright._engine import resolve_executable
+
+                build = security_state.engine_build(resolve_executable(binary_path))
+                security_state.seed(root, directory, build)
+
+        try:
+            await asyncio.to_thread(seed)
+        except Exception:
+            # The browser is then what it was before there was a copy: complete
+            # once Firefox's own download arrives.
+            logger.warning("launching without saved certificate data", exc_info=True)
 
     def revoke(self, role: str | None = None) -> None:
         """Revoke one role's fill handle, or every role's when role is None."""
@@ -455,6 +488,14 @@ class OwnerWork(Work):
         self._launched.pop(role, None)
         directory = self.profiles.get(role)
         if directory is not None:
+            if session is not None and not self.registry.stopping.is_set():
+                # The browser is closed, so its files are at rest. Not while the
+                # server is exiting: that has seconds to remove every profile.
+                try:
+                    await asyncio.to_thread(security_state.save,
+                                            Path(tempfile.gettempdir()).resolve(), directory)
+                except Exception:
+                    logger.warning("could not save certificate data", exc_info=True)
             # Only directories made by this Work are eligible for removal.
             _remove_directory(directory)
             self.profiles.pop(role)
