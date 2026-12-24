@@ -29,6 +29,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -59,6 +60,9 @@ COMPLETE = 0.95
 SYNCED = re.compile(
     rb'^user_pref\("services\.settings\.security-state\.intermediates\.last_check", \d+\);',
     re.MULTILINE)
+#: One save at a time: two browsers closing together must publish one copy, not
+#: two that together push out the one a new browser is reading.
+_saving = threading.Lock()
 _GENERATION = re.compile(r"(\d{20})-(\d+)")
 
 
@@ -149,18 +153,23 @@ def seed(root: Path, profile: Path, build: int) -> bool:
     """Put the newest usable copy into a profile Firefox has not opened yet.
 
     A copy an engine NEWER than this one wrote is skipped, because Firefox
-    does not read a downgraded profile's databases. Raises OSError with the
-    profile as it was, which is only ever as good as having no copy."""
+    does not read a downgraded profile's databases. A copy that cannot be read
+    gives way to the one before it; if none can, the last error is raised and
+    the profile is as it was."""
+    failure = None
     for _, wrote, source in _generations(root / STORE):
         if wrote > build:
             continue
         try:
             _copy_state(source, profile)
-        except BaseException:
+        except OSError as exc:
             shutil.rmtree(profile / STATE, ignore_errors=True)
             shutil.rmtree(profile / IDB.parts[0], ignore_errors=True)
-            raise
+            failure = exc
+            continue
         return True
+    if failure is not None:
+        raise failure
     return False
 
 
@@ -169,7 +178,11 @@ def save(root: Path, profile: Path, *, now_ns: int | None = None) -> bool:
 
     Published by rename, so a reader finds a whole copy or none, and the
     previous copy stays for a reader that already chose it."""
-    now_ns = time.time_ns() if now_ns is None else now_ns
+    with _saving:
+        return _save(root, profile, time.time_ns() if now_ns is None else now_ns)
+
+
+def _save(root: Path, profile: Path, now_ns: int) -> bool:
     try:
         prefs = (profile / "prefs.js").read_bytes()
         build = _profile_build(profile)

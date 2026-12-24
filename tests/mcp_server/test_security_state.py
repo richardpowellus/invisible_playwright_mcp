@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
@@ -128,6 +129,27 @@ def test_a_copy_that_fails_halfway_leaves_the_profile_empty(tmp_path):
     with pytest.raises(OSError):
         state.seed(tmp_path, new, BUILD)
     assert not list(new.iterdir())
+
+
+def test_an_unreadable_copy_gives_way_to_the_one_before(tmp_path):
+    now = time.time_ns()
+    old = profile(tmp_path / "old")
+    assert state.save(tmp_path, old, now_ns=now)
+    assert state.save(tmp_path, old, now_ns=now + 7 * 3600 * 10**9)
+    newest = state._generations(tmp_path / state.STORE)[0][2]
+    (newest / state.IDB / (state.DATABASE + ".sqlite")).unlink()
+    new = fresh(tmp_path / "new")
+    assert state.seed(tmp_path, new, BUILD)
+    assert state.imported(new) == 20
+    assert (new / state.IDB / (state.DATABASE + ".sqlite")).is_file()
+
+
+def test_browsers_closing_together_publish_one_copy(tmp_path):
+    old = profile(tmp_path / "old")
+    with ThreadPoolExecutor(4) as pool:
+        published = list(pool.map(lambda _: state.save(tmp_path, old), range(4)))
+    assert sorted(published) == [False, False, False, True]
+    assert len(state._generations(tmp_path / state.STORE)) == 1
 
 
 def test_the_engine_build_is_read_from_the_install(tmp_path):
