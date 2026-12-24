@@ -429,16 +429,23 @@ async def test_a_frame_that_vanishes_during_the_answer_is_not_a_dead_browser(rig
 
 
 async def test_a_closed_target_ends_the_solve_only_when_the_page_is_closed():
-    from invisible_playwright.async_api import TargetClosedError
+    from invisible_playwright.async_api import Error, TargetClosedError
 
     async def closed():
         raise TargetClosedError("Target page, context or browser has been closed")
+
+    async def fails(message):
+        raise Error(message)
 
     def session(gone):
         return SimpleNamespace(page=lambda: SimpleNamespace(is_closed=lambda: gone))
 
     with pytest.raises(RuntimeError, match="frame went away"):
         await human._held(session(False), closed(), 5)
+    with pytest.raises(RuntimeError, match="frame went away"):
+        await human._held(session(False), fails("Locator.count: Frame was detached"), 5)
+    with pytest.raises(Error, match="bad selector"):
+        await human._held(session(False), fails("bad selector"), 5)
     with pytest.raises(TargetClosedError):
         await human._held(session(True), closed(), 5)
     with pytest.raises(RuntimeError, match="stopped answering"):

@@ -94,14 +94,16 @@ async def _held(session, work, seconds):
     moment it is satisfied. Such a read hangs or says the TARGET closed (14 and
     18 of 32, actions._frame_secret_values), and the server takes the second for
     a dead browser and forgets it, login and all."""
-    from invisible_playwright.async_api import TargetClosedError
+    from invisible_playwright.async_api import Error, TargetClosedError
 
     try:
         return await asyncio.wait_for(work, seconds)
     except asyncio.TimeoutError:
         pass
-    except TargetClosedError:
-        if session.page().is_closed():
+    except Error as error:
+        # The same event has a third face: a plain Error, "Frame was detached".
+        gone = isinstance(error, TargetClosedError) or "detached" in str(error)
+        if not gone or session.page().is_closed():
             raise
     raise RuntimeError("The puzzle's frame went away or stopped answering")
 
