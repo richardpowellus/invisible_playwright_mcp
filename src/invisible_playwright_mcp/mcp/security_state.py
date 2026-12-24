@@ -26,9 +26,11 @@ import configparser
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 #: Beside the owner instances in the profile temp root. The prefix is NOT one
@@ -42,9 +44,16 @@ IDB = Path("storage/permanent/chrome/idb")
 #: Quota Manager's file name for the chrome database "remote-settings": the
 #: name's hash, then its letters interleaved from both ends.
 DATABASE = "3870112724rsegmnoittet-es"
-#: cert_storage writes this key in the transaction that stores the
-#: intermediates, and nothing else does (DATA_TYPE_CERTIFICATE is 3).
-IMPORTED = b"datatype\x03"
+#: The start of one stored certificate: a key of 36 bytes, length first, which
+#: is "cert" and the certificate's SHA-256.
+STORED = (36).to_bytes(8, "little") + b"cert"
+#: The collection's records in the database. IndexedDB stores a key's ASCII
+#: letters each one higher.
+RECORDS = bytes(c + 1 for c in b"security-state/intermediates")
+#: How much of the list must have arrived. Firefox tries each certificate once
+#: per poll and marks the import done even if every download failed, so its own
+#: marker proves nothing. It retries the few that are missing.
+COMPLETE = 0.95
 #: Set when this browser itself synced the collection, so a browser that only
 #: ever ran on seeded data is not saved again as if it were fresh.
 SYNCED = re.compile(
@@ -53,12 +62,30 @@ SYNCED = re.compile(
 _GENERATION = re.compile(r"(\d{20})-(\d+)")
 
 
-def imported(profile: Path) -> bool:
-    """Whether this profile holds the preloaded intermediates."""
+def imported(profile: Path) -> int:
+    """How many preloaded intermediates this profile holds."""
     try:
-        return IMPORTED in (profile / STATE / CERTIFICATES).read_bytes()
+        return (profile / STATE / CERTIFICATES).read_bytes().count(STORED)
     except OSError:
-        return False
+        return 0
+
+
+def _complete(copy: Path) -> bool:
+    """Whether a copy holds the certificates its own records list."""
+    with closing(sqlite3.connect(copy / IDB / (DATABASE + ".sqlite"))) as database:
+        [(records,)] = database.execute(
+            "SELECT count(*) FROM object_data JOIN object_store "
+            "ON object_store.id = object_store_id "
+            "WHERE name = 'records' AND instr(key, ?) > 0", (RECORDS,))
+    return records > 0 and imported(copy) >= records * COMPLETE
+
+
+def _private(directory: Path) -> bool:
+    """Whether only this user can have written here. The temp root may be a
+    shared /tmp, where anyone can create the store's name first."""
+    info = directory.lstat()
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o022)
 
 
 def engine_build(executable: str | os.PathLike) -> int:
@@ -80,6 +107,8 @@ def _profile_build(profile: Path) -> int:
 def _generations(store: Path) -> list[tuple[int, int, Path]]:
     """Complete saved copies, newest first, as (saved at in ns, build, path)."""
     try:
+        if not _private(store):
+            raise PermissionError("not a private directory of this user: %s" % store)
         names = os.listdir(store)
     except FileNotFoundError:
         return []
@@ -157,6 +186,9 @@ def save(root: Path, profile: Path, *, now_ns: int | None = None) -> bool:
     staging = Path(tempfile.mkdtemp(prefix=".new-", dir=store))
     try:
         _copy_state(profile, staging)
+        if not _complete(staging):
+            shutil.rmtree(staging)
+            return False
         staging.rename(store / ("%020d-%d" % (now_ns, build)))
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)

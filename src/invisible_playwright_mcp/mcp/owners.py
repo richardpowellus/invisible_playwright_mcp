@@ -87,6 +87,25 @@ async def _close_all(*calls: Awaitable[None]) -> None:
         raise ExceptionGroup("Could not close all owner browsers", errors)
 
 
+async def _to_end(fn: Callable, *args):
+    """Run fn in a thread, and return or raise only once it has finished.
+
+    `asyncio.to_thread` leaves the thread running when its caller is cancelled.
+    These threads copy a profile that the caller removes next."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    cancelled = None
+    while not task.done():
+        try:
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait([task])
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        task.exception()  # retrieved, so asyncio does not log it as lost
+        raise cancelled
+    return task.result()
+
+
 def _remove_directory(directory: Path) -> None:
     if directory.is_symlink():
         directory.unlink()
@@ -452,7 +471,7 @@ class OwnerWork(Work):
                 security_state.seed(root, directory, build)
 
         try:
-            await asyncio.to_thread(seed)
+            await _to_end(seed)
         except Exception:
             # The browser is then what it was before there was a copy: complete
             # once Firefox's own download arrives.
@@ -492,8 +511,8 @@ class OwnerWork(Work):
                 # The browser is closed, so its files are at rest. Not while the
                 # server is exiting: that has seconds to remove every profile.
                 try:
-                    await asyncio.to_thread(security_state.save,
-                                            Path(tempfile.gettempdir()).resolve(), directory)
+                    await _to_end(security_state.save,
+                                  Path(tempfile.gettempdir()).resolve(), directory)
                 except Exception:
                     logger.warning("could not save certificate data", exc_info=True)
             # Only directories made by this Work are eligible for removal.
