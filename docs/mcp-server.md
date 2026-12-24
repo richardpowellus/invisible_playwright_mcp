@@ -833,6 +833,15 @@ host-managed single browser, not mcpd's per-caller main/support pairs; enabling
 both refuses startup. Owner instructions retain the same page rules as a
 standalone or host-managed server, plus the private-file and fill-handle rules.
 
+A new profile starts with Firefox's own certificate data (preloaded
+intermediates, OneCRL, CRLite) saved from an earlier browser that had finished
+downloading it, so a site that omits its intermediate certificate loads at
+once. Without a saved copy Firefox downloads it about two minutes after launch,
+and until then such a site fails with `SEC_ERROR_UNKNOWN_ISSUER`; the error says
+so. Validation is never relaxed. The copy is `stealthfox-security-state` in the
+profile temp directory, refreshed at most every six hours; it holds no browsing
+data and deleting it is safe.
+
 `browser_open` and `browser_status` report private upload/download directories.
 Only files staged in that caller's upload directory may use upstream's chooser
 upload; `save_to` is confined to that caller's download directory. Files survive
