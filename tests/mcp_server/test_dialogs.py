@@ -12,6 +12,7 @@ import pytest
 from invisible_playwright.async_api import TargetClosedError
 from mcp.types import ImageContent
 
+from invisible_playwright_mcp.link import text_of
 from invisible_playwright_mcp.mcp import actions, server
 from invisible_playwright_mcp.mcp import session as session_module
 from invisible_playwright_mcp.mcp.session import StealthSession
@@ -235,11 +236,11 @@ async def test_status_shows_arm_and_recent_dialogs_and_drains_news(opened, accep
     session._clock = lambda: 10
     context.emit("dialog", Dialog())
     await server.browser_handle_dialog(accept, timeout_seconds=30)
-    said = await server.browser_status()
+    said = text_of(await server.browser_status())
     assert "dialog arm: %s, 30.0 seconds left." % ("accept" if accept else "dismiss") in said
     assert 'confirm "Move these items?"' in said and "dismissed" in said
     assert session.take_dialog_news() == []
-    assert 'confirm "Move these items?"' in await server.browser_status()
+    assert 'confirm "Move these items?"' in text_of(await server.browser_status())
 
 
 async def test_status_includes_dialogs_delivered_while_reading_pages(opened, monkeypatch):
@@ -250,7 +251,7 @@ async def test_status_includes_dialogs_delivered_while_reading_pages(opened, mon
         return [{"url": "https://host/path", "title": "", "active": True}]
 
     monkeypatch.setattr(session, "describe_pages", describe)
-    assert 'confirm "Move these items?"' in await server.browser_status()
+    assert 'confirm "Move these items?"' in text_of(await server.browser_status())
     assert session.take_dialog_news() == []
 
 
@@ -367,7 +368,7 @@ async def test_image_wire_results_retain_news_for_the_next_text_tool(opened, mon
     content = await server.mcp.call_tool(tool, arguments)
     assert len(content) == 1 and isinstance(content[0], ImageContent)
     assert len(session._dialog_unreported) == 1
-    assert 'confirm "Move these items?"' in await server.browser_status()
+    assert 'confirm "Move these items?"' in text_of(await server.browser_status())
     assert session.take_dialog_news() == []
 
 

@@ -44,7 +44,7 @@ fighting over one profile, which surfaces as
 
 Servers differ in whether concurrency is a flag or a shape. playwright-mcp makes
 it a flag: `--isolated`, or a distinct `--user-data-dir` per client.
-[invisible_playwright_mcp](https://github.com/feder-cr/invisible_playwright_mcp) makes it a shape: one server is one
+[invisible_playwright_mcp](https://github.com/oss-invisible/playwright_mcp) makes it a shape: one server is one
 identity for its whole life, with one helper browser beside it that shares
 nothing, so there is no pool for two clients to collide inside. Neither is free.
 A flag is simpler until you need two of something; a fixed shape means a second
@@ -79,12 +79,12 @@ tools is not more capable than one with twenty; it is harder for a model to
 choose within, and every tool description costs context on every turn.
 
 To put a number on the cost rather than assert it, here is ours, read from our
-own registry on 2026-10-12: **17 tools, 9,207 characters of description, and
-3,497 tokens on every turn** once the JSON schema for each tool's arguments
-is counted with it, which it always is. Descriptions alone are 1,848 of those
-tokens; the schemas are the other third, and they are the half nobody counts.
+own registry on 2026-11-24: **20 tools, 11,565 characters of description, and
+4,718 tokens on every turn** once the JSON schema for each tool's arguments
+is counted with it, which it always is. Descriptions alone are 2,671 of those
+tokens; the schemas are the other 1,985, nearly half, and they are the half nobody counts.
 A server advertising a hundred tools of similar size is asking for roughly
-six times that, on every turn, for the whole session. Ask any server you are
+five times that, on every turn, for the whole session. Ask any server you are
 evaluating for the same figure before believing that more tools is more
 capability.
 

@@ -282,7 +282,7 @@ async def test_guarded_mcp_success_is_terminal_and_exact_despite_background_news
         "selector": "#p", "text": "hunter2", "expect_origin": "https://login.example.com",
         "expect_input_type": "password"})
     assert success(result) == "typed into #p"
-    assert "#old" in work.typing_status("main")
+    assert "#old" in (await work.typing_report("main"))[0]
 
 
 class _PageForRetry(_Page):

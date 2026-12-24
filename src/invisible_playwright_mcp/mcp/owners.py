@@ -27,6 +27,7 @@ from invisible_playwright.async_api import Error, TargetClosedError
 from . import DEFAULT_BROWSER_ID, GONE, SUPPORT_BROWSER_ID, actions, masked, plan, security_state
 from .session import StealthSession
 from .owner_instances import Instances
+from .state import Answer
 from .work import Work
 from ..engine import Engine
 
@@ -223,7 +224,7 @@ class OwnerWork(Work):
 
     async def open(self, role: str, *, seed: int | None = None,
                    proxy: str | None = None, profile: str | None = None,
-                   accept_lan_certs: list[str] | None = None) -> str:
+                   accept_lan_certs: list[str] | None = None) -> Answer:
         # ⛔ "" IS ACCEPTED: it is the tool's own word for "no profile", which
         # is exactly what owner mode gives every open. Refusing it sent a
         # caller following the accept_lan_certs line ("needs a profile") into
@@ -236,7 +237,7 @@ class OwnerWork(Work):
                              "pins into that browser's own profile).")
         self.lost.discard(role)
         self._removal_reasons.pop(role, None)
-        result = await super().open(role, seed=seed, proxy=proxy, profile=profile,
+        answer = result = await super().open(role, seed=seed, proxy=proxy, profile=profile,
                                     accept_lan_certs=accept_lan_certs)
         if self.upload_dir is not None:
             result += "\nupload dir: " + str(self.upload_dir)
@@ -249,7 +250,7 @@ class OwnerWork(Work):
                 self.fill_handles[role] = fill_handle
                 self.registry.handles[self.registry.handle_hash(fill_handle)] = (self, role)
             result += "\nfill handle: " + self.fill_handles[role]
-        return result
+        return Answer(result, answer.state)
 
     @property
     def fill_handle(self) -> str | None:
@@ -307,11 +308,11 @@ class OwnerWork(Work):
             _remove_directory(self.upload_dir)
             self.upload_dir = None
 
-    async def _upload_files(self, session, selector: str, paths) -> str:
+    async def _upload_files(self, session, selector: str, paths, *, frame=None) -> str:
         env = self._upload_env()
         try:
             return await actions.upload_files(session, selector, paths, env=env,
-                                               snapshot_root=self.upload_dir)
+                                               snapshot_root=self.upload_dir, frame=frame)
         except actions.UploadDirectoryError:
             raise RuntimeError("uploads are off: your upload directory is unavailable.") from None
         except PermissionError:
@@ -580,8 +581,8 @@ class OwnerWork(Work):
         await _close_all(*(self._drop(role, reason=reason)
                            for role in set(self._open) | set(self.profiles)))
 
-    async def status(self, role: str) -> str:
-        result = await super().status(role)
+    async def status(self, role: str) -> Answer:
+        answer = result = await super().status(role)
         if self.upload_dir is not None and not _delegated_call.get():
             result += "\nupload dir: " + str(self.upload_dir)
         if self.download_dir is not None and not _delegated_call.get():
@@ -590,7 +591,7 @@ class OwnerWork(Work):
             result += actions.remote_dir_lines(self.upload_dir, self.download_dir)
         if role in self.fill_handles:
             result += "\nfill handle: " + self.fill_handles[role]
-        return result
+        return Answer(result, answer.state)
 
     async def listing(self) -> dict:
         result = await super().listing()

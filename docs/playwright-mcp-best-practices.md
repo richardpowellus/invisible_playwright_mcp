@@ -18,11 +18,11 @@ model's context on **every turn**. A browsing session is dozens of turns. This
 is the single largest avoidable cost in the category.
 
 Measured on our own server, because we can read our own source and nobody
-publishes this number: **17 tools whose complete definitions are 3,497 tokens,
-sent again on every single turn** (9,207 characters of description plus each
-tool's argument schema, enumerated from the server's own registry on 2026-10-12
+publishes this number: **20 tools whose complete definitions are 4,718 tokens,
+sent again on every single turn** (11,565 characters of description plus each
+tool's argument schema, enumerated from the server's own registry on 2026-11-24
 and counted with a tokenizer). A
-forty-turn session therefore spends on the order of 128,000 tokens restating
+forty-turn session therefore spends on the order of 185,000 tokens restating
 what the tools are, before a single page has been read. That is the budget the
 next two paragraphs are about.
 
@@ -104,7 +104,7 @@ more often than a browser question:
 
 ## What this project does differently, and what it costs
 
-[invisible_playwright_mcp](https://github.com/feder-cr/invisible_playwright_mcp) makes two of these decisions
+[invisible_playwright_mcp](https://github.com/oss-invisible/playwright_mcp) makes two of these decisions
 structural rather than optional. A server is one identity for its whole life, so
 practice 2 has no shared profile to get wrong. Identity is derived from a seed,
 so a session that failed can be replayed as the same browser, which turns "it

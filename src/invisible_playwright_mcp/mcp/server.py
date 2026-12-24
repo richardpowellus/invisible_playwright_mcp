@@ -50,7 +50,7 @@ from typing import Annotated, Any, Literal, Mapping, Optional
 import anyio
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ContentBlock, ToolAnnotations
+from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from mcp import types
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
@@ -61,6 +61,7 @@ from .. import env as environment
 from ..engine import Engine
 from ..link import answer_of
 from ..quiet import swallow
+from .state import OpenAnswer, TypingAnswer, said
 from .work import DEFAULT_BROWSER_ID, Work
 from .owners import CapacityExhausted, HANDLE_ERROR, IDENTITY_ERROR, Owners, _delegated_call
 from .owner_transport import (
@@ -570,14 +571,15 @@ Browser = (
 @mcp.tool(annotations=_says("Open a browser", destructive=True))
 async def browser_open(browser: Browser = None, seed: int | None = None,
                        proxy: str | None = None, profile: str | None = None,
-                       accept_lan_certs: list[str] | None = None) -> str:
+                       accept_lan_certs: list[str] | None = None) -> Annotated[CallToolResult, OpenAnswer]:
     """Open `main` or `support`, or reopen one as somebody else.
 
     `support` is yours to manage: open it when the task needs a second
     identity, and close it with browser_close as soon as the task no longer
     needs it, before you answer. It is not saved.
 
-    Reopening loses what it held. No arguments restores the same identity.
+    Reopening loses what it held. No arguments restores the same identity. Data too:
+    `opened`, `cause` (output schema).
 
     seed     the identity; same seed, same fingerprint. Left out, one is drawn.
     profile  a directory keeping cookies, logins and the seed between opens;
@@ -601,8 +603,15 @@ async def browser_open(browser: Browser = None, seed: int | None = None,
     # and left in this comment where no model would ever read them. A repeated
     # sentence is not free here; it is spent out of the same 1024 characters
     # as the rules that only this tool can state.
-    return await _work().open(browser or DEFAULT_BROWSER_ID, seed=seed,
-                           proxy=proxy, profile=profile, accept_lan_certs=accept_lan_certs)
+    #
+    # ⛔ AND THE ANSWER ALSO CARRIES `opened` AND `cause` AS DATA, in the
+    # result's structured content (`state.OpenAnswer`), so a client does not
+    # match this server's sentences to know why a browser did not open. The
+    # causes are described in the output schema, which costs this description
+    # nothing.
+    return await said(_work().open(browser or DEFAULT_BROWSER_ID, seed=seed,
+                                proxy=proxy, profile=profile,
+                                accept_lan_certs=accept_lan_certs), tool="browser_open")
 
 
 @mcp.tool(annotations=_says("Close a browser", destructive=True, open_world=False))
@@ -646,7 +655,7 @@ async def browser_list() -> str:
 # --- who is browsing ---------------------------------------------------------
 
 @mcp.tool(annotations=_says("Who is browsing", read_only=True, open_world=False))
-async def browser_status(browser: Browser = None) -> str:
+async def browser_status(browser: Browser = None) -> Annotated[CallToolResult, TypingAnswer]:
     """Who is browsing right now: the identity, the exit, the profile and the page.
 
     Ask whenever you need to know which person the browser currently is, or
@@ -656,8 +665,12 @@ async def browser_status(browser: Browser = None) -> str:
 
     It starts nothing: a browser that is not open, or gone, is answered with
     the sentence that says which.
+
+    Also answers data: `typing` {state idle|typing|finished|stopped, selector,
+    done, total, kept}. It is read-only: a finished typing stays `finished`
+    until the next action on that browser.
     """
-    return await _work().status(browser or DEFAULT_BROWSER_ID)
+    return await said(_work().status(browser or DEFAULT_BROWSER_ID), tool="browser_status")
 
 
 def _cookie_export_arguments(arguments: dict[str, Any]) -> cookies.ExportArguments:
@@ -826,19 +839,29 @@ async def browser_navigate(url: str, wait_until: str = "domcontentloaded",
                              role=browser)
 
 
+#: The iframe a selector tool acts in: the selectors of each nested iframe,
+#: outermost first, exactly as browser_snapshot reports an element's `frame`.
+#: Omitted, the top-level document, as before frames were reachable.
+FrameChain = list[str] | None
+
+
 @mcp.tool(annotations=_says("Read the page text", read_only=True))
 async def browser_read_text(selector: str = "body",
-                            browser: Browser = None) -> str:
+                            browser: Browser = None,
+                            frame: FrameChain = None) -> str:
     """The visible text of an element, with the markup gone, whole.
 
     The cheapest way to read a page. Narrow the selector when you know where the
     answer is; use browser_read_html instead when the structure matters, or
-    browser_snapshot when you need something to click."""
+    browser_snapshot when you need something to click.
+
+    Text inside iframes follows the page's, each frame under a line naming it
+    (one that cannot be read is named too). frame reads inside that one."""
     # ⛔ NO `max_chars` SINCE 0.72.0. The text was cut at 6000 characters with a
     # marker asking the model to raise the number: a second call to get what the
     # first should have given, and a cut answer read as the page whenever the
     # marker was missed. Answers come back whole (`actions.py`, top).
-    return await _work().reading(actions.read_text, selector, role=browser)
+    return await _work().reading(actions.read_text, selector, frame=frame, role=browser)
 
 
 @mcp.tool(annotations=_says("Snapshot the page", read_only=True))
@@ -847,20 +870,19 @@ async def browser_snapshot(browser: Browser = None) -> str:
 
     Each element carries a `selector` when one can reach it: pass that string to
     browser_click or browser_type VERBATIM rather than writing your own. It is
-    built to match exactly ONE element, which the obvious selector often does
-    not, and the driver acts on the first match - so a caller aiming at the
-    third of five identical links would silently hit the first and be told it
-    succeeded.
+    built to match exactly ONE element, and the driver acts on the first match,
+    so a caller aiming at the third of five identical links would silently hit
+    the first and be told it succeeded.
 
     Elements with no `selector` carry `at`, the centre coordinates, for
     browser_click_at.
 
     Controls inside iframes, cross-origin too, carry `frame` (pass it with the
-    selector) and `frame_origin`; `frames` lists each frame found.
+    selector to any tool) and `frame_origin`. `frames` lists each frame and marks
+    one it cannot read `unreadable`, or `unaddressable` when no selector reaches it.
 
     It lists what a caller can act on, and it is not the accessibility tree:
-    one country `<select>` would otherwise fill the answer with its options
-    before the form you were looking for appears.
+    one country `<select>` would otherwise fill the answer with its options.
     """
     # ⛔ THE MEASUREMENTS BEHIND THE TWO PARAGRAPHS ABOVE LIVE IN `actions.py`,
     # BESIDE THE CODE THEY JUSTIFY, and used to live here as well. The numbers
@@ -1035,7 +1057,7 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
                        expect_input_type: str | None = None,
                        mask_value: Annotated[bool, Field(strict=True)] = False,
                        strict: Annotated[bool, Field(strict=True)] = False,
-                       frame: FrameChain = None) -> str:
+                       frame: FrameChain = None) -> Annotated[CallToolResult, TypingAnswer]:
     """Type into a field, replacing what it holds, key by key at a human pace.
 
     Reports what the field kept, including truncation or reformatting. Plain
@@ -1054,7 +1076,8 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
     strict, with expect_origin, refuses unless the selector matches exactly one
     element, counting closed shadow roots; nothing is written when it does not.
 
-    frame: the snapshot's `frame`; expect_origin is then the frame's."""
+    frame: the snapshot's `frame`; expect_origin is then the frame's.
+    Data too: `typing`, as in browser_status."""
     if mask_value:
         masked.validate(text, expect_origin)
     guard = {key: value for key, value in (
@@ -1066,7 +1089,8 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
         guard["strict"] = True
     if frame is not None:
         guard["frame"] = frame
-    return await _work().typing(actions.type_text, selector, text, role=browser, **guard)
+    return await said(_work().typing(actions.type_text, selector, text, role=browser, **guard),
+                      tool="browser_type")
 
 
 @mcp.tool(annotations=_says("Solve a CAPTCHA", destructive=True))
@@ -1110,7 +1134,8 @@ async def browser_select_option(selector: str, value: str,
 
 @mcp.tool(annotations=_says("Upload files", destructive=True))
 async def browser_upload_files(selector: str, paths: list[str],
-                               browser: Browser = None) -> str:
+                               browser: Browser = None,
+                               frame: FrameChain = None) -> str:
     """Attach local files to a file input, the way a person picks them.
 
     `selector` is the `<input type=file>` itself, or the button or label that
@@ -1122,8 +1147,10 @@ async def browser_upload_files(selector: str, paths: list[str],
     Each path is absolute and names a regular file inside a directory listed
     in INVISIBLE_MCP_UPLOAD_DIRS, through no hidden directory; with none
     listed, uploads are off. Owner mode permits only your reported `upload dir`.
-    Never use browser_evaluate to set `files`."""
-    return await _work().acting(actions.upload_files, selector, paths, role=browser)
+    Never use browser_evaluate to set `files`.
+    Inside an iframe, pass the snapshot's `frame`."""
+    return await _work().acting(actions.upload_files, selector, paths, frame=frame,
+                                role=browser)
 
 
 @mcp.tool(annotations=_says("Download a file", destructive=True))

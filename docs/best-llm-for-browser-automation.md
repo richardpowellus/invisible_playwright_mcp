@@ -74,13 +74,13 @@ is the practice, and it is cheaper than upgrading.
 
 **The server's tool surface changes the answer.** A server exposing a hundred
 tools makes every model worse at choosing, and makes small models much worse.
-Ours is **17 tools and 3,497 tokens of tool definition on every turn** (9,207 characters of description, counted with a tokenizer over the server's own registry, 2026-10-12); that overhead lands on every model you test,
+Ours is **20 tools and 4,718 tokens of tool definition on every turn** (11,565 characters of description, counted with a tokenizer over the server's own registry, 2026-11-24); that overhead lands on every model you test,
 so hold it constant when you compare them.
 [How the tools are shaped](mcp-tool-design.md) argues why fewer is better here.
 
 ## In this project
 
-[invisible_playwright_mcp](https://github.com/feder-cr/invisible_playwright_mcp) is model-agnostic by design. Used
+[invisible_playwright_mcp](https://github.com/oss-invisible/playwright_mcp) is model-agnostic by design. Used
 as an MCP server, the model is whatever your assistant runs, and the choice is
 not ours to make. Used through its own interface, it reaches models through
 OpenRouter with your key, so you can change the model without changing anything

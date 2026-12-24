@@ -300,3 +300,15 @@ def test_click_and_evaluate_reach_inside_the_frame(run):
         return inside, outside, origin
     inside, outside, origin = run(body)
     assert (inside, outside, origin) == ("clicked in frame", "invoice", run.frame_origin)
+
+
+@pytest.mark.e2e
+def test_typing_reaches_the_field_inside_the_frame(run):
+    async def body(s):
+        out = await actions.type_text(s, "#email", "a@example.com", frame=["#link"])
+        inside = json.loads(await actions.evaluate(s, "document.querySelector('#email').value", frame=["#link"]))
+        html = await actions.read_html(s, "form", frame=["#link"])
+        return out, inside, html
+    out, inside, html = run(body)
+    assert out.startswith("typed into #email") and inside == "a@example.com"
+    assert 'id="email"' in html

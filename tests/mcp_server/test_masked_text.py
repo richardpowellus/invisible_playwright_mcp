@@ -344,6 +344,9 @@ async def test_every_registered_tool_and_a_new_tool_pass_the_result_boundary(
             monkeypatch.setattr(tool, "fn_metadata", stub.fn_metadata)
             monkeypatch.setattr(tool, "fn", stub.fn)
             monkeypatch.setattr(tool, "parameters", stub.parameters)
+            # The lowlevel server validates against its own cached listing.
+            tool.__dict__.pop("output_schema", None)
+            server.mcp._mcp_server._tool_cache.pop(tool.name, None)
             before = len(seen)
             arguments = ({"browser_handle": capability, "origins": ["https://intuit.com"]}
                          if tool.name == "browser_cookies_export" else {})
@@ -354,6 +357,10 @@ async def test_every_registered_tool_and_a_new_tool_pass_the_result_boundary(
             assert clean.MASKED_PASSWORD in text(result)
     finally:
         server.mcp.remove_tool("future_tool")
+        # Both caches now describe the stubs; later tests need the real tools.
+        for tool in server.mcp._tool_manager.list_tools():
+            tool.__dict__.pop("output_schema", None)
+        server.mcp._mcp_server._tool_cache.clear()
 
 
 async def test_errors_validation_unknown_tools_and_structured_content_are_redacted(
