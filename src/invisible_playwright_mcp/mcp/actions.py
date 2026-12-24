@@ -945,15 +945,38 @@ _CAPTCHA_IMAGE_JS = """el => ({
 
 
 async def solve_captcha(session, kind="image", image_selector=None, input_selector=None,
-                        submit_selector=None, module=None, case_sensitive=False, frame=None):
+                        submit_selector=None, module=None, case_sensitive=False, frame=None,
+                        instruction=None, next_selector=None, drag=False):
     """Solve a CAPTCHA on the selected page without claiming site acceptance."""
+    if kind == "human":
+        if input_selector is not None or module is not None or case_sensitive:
+            raise ValueError("input_selector, module and case_sensitive apply only to image CAPTCHAs")
+        from . import human_captcha
+
+        return await human_captcha.solve(session, image_selector, instruction, next_selector,
+                                         submit_selector, frame, drag)
+    if instruction is not None or next_selector is not None or drag:
+        raise ValueError("instruction, next_selector and drag apply only to kind='human'")
     if not os.environ.get("CAPSOLVER_API_KEY", "").strip():
         raise ValueError("CAPSOLVER_API_KEY is not provisioned to the server")
-    if kind == "recaptcha":
+    if kind in ("recaptcha", "turnstile"):
         if frame or image_selector is not None or input_selector is not None or submit_selector is not None:
-            raise ValueError("reCAPTCHA detects its own frames; image selectors and frame are not supported")
+            raise ValueError("%s detects its own frames; image selectors and frame are not supported"
+                             % {"recaptcha": "reCAPTCHA", "turnstile": "Turnstile"}[kind])
         if module is not None or case_sensitive:
             raise ValueError("module and case_sensitive apply only to image CAPTCHAs")
+    if kind == "turnstile":
+        from invisible_playwright.recaptcha import solve_turnstile_async
+
+        result = await solve_turnstile_async(session.page())
+        return ("Turnstile token delivered: %s response field(s), %s. "
+                "The challenge was not confirmed; submit with a real click and snapshot."
+                % (result.fields_filled,
+                   "callback %s called%s" % (
+                       result.callback_called, " and it threw" if result.callback_threw else "")
+                   if result.callback_called else
+                   "no reachable callback, so a page that waits for one will not notice"))
+    if kind == "recaptcha":
         from invisible_playwright.recaptcha import solve_recaptcha_async
 
         result = await solve_recaptcha_async(session.page())
@@ -962,7 +985,7 @@ async def solve_captcha(session, kind="image", image_selector=None, input_select
                 % (result.fields_filled,
                    "%s called" % result.callback_called if result.callback_called else "not called"))
     if kind != "image":
-        raise ValueError("kind must be 'image' or 'recaptcha'")
+        raise ValueError("kind must be 'image', 'recaptcha', 'turnstile' or 'human'")
     if not input_selector or not input_selector.strip():
         raise ValueError("input_selector is required for an image CAPTCHA")
     if image_selector is not None and not image_selector.strip():

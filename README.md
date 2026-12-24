@@ -182,16 +182,22 @@ browser. Treat it as a secret; closing/reopening that browser revokes it. See
 
 ### CAPTCHA solving
 
-`browser_solve_captcha` uses the paid CapSolver service when the server has
-`CAPSOLVER_API_KEY` provisioned. Image mode sends the guarded image capture
-to CapSolver, types the recognised text with real keys, and optionally clicks
-submit. reCAPTCHA mode delivers a token to the widget and invokes its callback;
-this is a script-action exception, not a pointer or keyboard action. Neither
-mode confirms acceptance: snapshot the page afterwards. The companion engine
-fork must include its image solver and an async-compatible `solve_recaptcha`.
-The current synchronous engine API cannot use this server's async page and
-reCAPTCHA mode refuses until that API is available. This tool is not available
-to delegated credential-fill handles.
+`browser_solve_captcha` uses paid services, keyed on the server:
+
+| `kind` | What it covers | Service, key |
+|---|---|---|
+| `image` | letters to type | CapSolver, `CAPSOLVER_API_KEY` |
+| `recaptcha` | v2, invisible, v3, Enterprise | CapSolver |
+| `turnstile` | a standalone Turnstile widget | CapSolver |
+| `human` | any puzzle solved by looking: Arkose/FunCaptcha, hCaptcha | 2Captcha, `TWOCAPTCHA_API_KEY` |
+
+`image` and `human` send a guarded capture and act with real keys and the real
+pointer. `human` sends the picture outside, so `image_selector` should cover only
+the puzzle; with `next_selector` it goes once round an arrow's candidates, sends
+them as one numbered sheet, and leaves the chosen one showing; with `drag` it
+drags a piece to its place. The two token
+kinds are a script-action exception. No kind confirms acceptance: snapshot the
+page afterwards. The tool is not available to delegated credential-fill handles.
 
 ### Fork-only credential guard and downloads
 

@@ -48,6 +48,8 @@ dependencies = [
     # stdio APIs.
     "mcp>=1.30,<2",
     "anyio>=4",
+    # Fork: the numbered sheet browser_solve_captcha sends for kind="human".
+    "pillow>=12",
     # >=0.9.0 and not lower, because the server's own behaviour depends on
     # the fix in it: browser_click_at holds a button down with
     # wait_for_timeout, and in every earlier version that wait returned

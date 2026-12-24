@@ -185,7 +185,7 @@ async def test_registration_dispatches_to_selected_browser(monkeypatch):
     action, args, role = await server.browser_solve_captcha(
         input_selector="#input", frame=["#frame"], browser="support")
     assert action is actions.solve_captcha and role == "support"
-    assert args[-1] == ["#frame"]
+    assert args[-4] == ["#frame"]
     assert "browser_solve_captcha" not in owners.HANDLE_TOOLS
 
 
