@@ -1067,7 +1067,11 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
                        mask_value: Annotated[bool, Field(strict=True)] = False,
                        strict: Annotated[bool, Field(strict=True)] = False,
                        frame: FrameChain = None,
-                       single_write: Annotated[bool, Field(strict=True)] = False,
+                       single_write: Annotated[bool, Field(strict=True, description=(
+                           "With expect_origin only: one guarded write, never a second. "
+                           "A field the page empties afterwards (a code box that submits "
+                           "itself) fails as an unknown outcome instead of being written "
+                           "again."))] = False,
                        ) -> Annotated[CallToolResult, TypingAnswer]:
     """Type into a field, replacing what it holds, key by key at a human pace.
 
@@ -1077,8 +1081,8 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
 
     expect_origin locks delivery to the field's origin. expect_input_type,
     with expect_origin, also locks its type. Uses native autofill; retries only
-    an observed empty field, at most three guarded writes; single_write: one,
-    never rewritten. Changed or unreadable values fail.
+    an observed empty field, at most three guarded writes. Changed or unreadable
+    values fail.
 
     mask_value hides text (8+ chars, or 3+ digits with separators, matched
     whole) from this owner's results until close. Needs expect_origin; empty
