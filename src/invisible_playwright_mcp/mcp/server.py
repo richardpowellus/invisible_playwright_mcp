@@ -61,7 +61,7 @@ from .. import env as environment
 from ..engine import Engine
 from ..link import answer_of
 from ..quiet import swallow
-from .state import OpenAnswer, TypingAnswer, said
+from .state import OpenAnswer, TypingAnswer, said, with_text, with_text_schema
 from .work import DEFAULT_BROWSER_ID, Work
 from .owners import CapacityExhausted, HANDLE_ERROR, IDENTITY_ERROR, Owners, _delegated_call
 from .owner_transport import (
@@ -187,7 +187,9 @@ class BrowserMCP(FastMCP):
                         and result.root.structuredContent is None):
                     # Only the exact, authorized export bypasses ordinary result masking.
                     return result
-            return masked.redact_result(result, windows, shapes=not any(delegated))
+            result = masked.redact_result(result, windows, shapes=not any(delegated))
+            # Fork, owner mode: after redaction, so the copy is the redacted text.
+            return result if owners is None else with_text(result)
         finally:
             cookies.result.reset(payload_token)
             cookies.active.reset(export_token)
@@ -202,6 +204,10 @@ class BrowserMCP(FastMCP):
             if self._owner_exit_watchdog is not None:
                 self._owner_exit_watchdog.finish()
                 self._owner_exit_watchdog = None
+
+    async def list_tools(self) -> list[types.Tool]:
+        tools = await super().list_tools()
+        return tools if owners is None else [with_text_schema(tool) for tool in tools]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]
                         ) -> Sequence[ContentBlock] | dict[str, Any]:
