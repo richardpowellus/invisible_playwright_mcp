@@ -10,7 +10,6 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="mcpd owner mode requires POSIX flock")
 
-from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from invisible_playwright_mcp.mcp import server
