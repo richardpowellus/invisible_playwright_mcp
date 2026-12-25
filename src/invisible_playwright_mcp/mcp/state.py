@@ -40,9 +40,11 @@ exactly what it saw before.
 """
 from __future__ import annotations
 
+import json
+from contextlib import suppress
 from typing import Awaitable, Literal, Optional
 
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ServerResult, TextContent, Tool
 from pydantic import BaseModel, Field
 
 
@@ -154,3 +156,47 @@ def _result(text: str, state: BaseModel, is_error: bool) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=text)],
                           structuredContent=state.model_dump(mode="json"),
                           isError=is_error)
+
+
+# --- fork, owner mode: a structured result carries its text ----------------------
+
+#: Claude Code shows its model `structuredContent` IN PLACE OF the text blocks.
+#: When browser_open and browser_status began to answer `{"opened": true}` and
+#: `{"typing": ...}` (0.74), the fill handle, the private directories and the
+#: scp lines, which are only in the text, stopped reaching any caller, and no
+#: session could sign in anywhere (2026-12-24). So in owner mode every
+#: structured result also carries the whole text, here. It is done to the
+#: finished result rather than in each model, so a tool that starts to answer
+#: data later is covered without anybody remembering this.
+TEXT_FIELD = "text"
+
+#: What FastMCP makes of a tool that returns a plain value: `{"result": value}`
+#: under this one property. That value IS the text, so nothing is missing.
+_SDK_WRAP = {"result"}
+
+
+def with_text(result: ServerResult) -> ServerResult:
+    """`result`, its structured content carrying the text blocks whole. The
+    text blocks are untouched, and so is a result with no structured content."""
+    answer = result.root
+    if not isinstance(answer, CallToolResult) or answer.structuredContent is None:
+        return result
+    text = "\n".join(b.text for b in answer.content if isinstance(b, TextContent))
+    if not text or set(answer.structuredContent) == _SDK_WRAP:
+        return result
+    with suppress(ValueError):
+        if json.loads(text) == answer.structuredContent:  # the text is the data, dumped
+            return result
+    return ServerResult(answer.model_copy(update={
+        "structuredContent": {**answer.structuredContent, TEXT_FIELD: text}}))
+
+
+def with_text_schema(tool: Tool) -> Tool:
+    """`tool`, its output schema declaring the field `with_text` adds."""
+    properties = (tool.outputSchema or {}).get("properties") or {}
+    if tool.outputSchema is None or set(properties) == _SDK_WRAP:
+        return tool
+    return tool.model_copy(update={"outputSchema": {**tool.outputSchema, "properties": {
+        **properties, TEXT_FIELD: {
+            "type": "string", "title": "Text",
+            "description": "the whole answer in words, the same as the text content"}}}})
