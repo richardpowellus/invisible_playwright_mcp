@@ -1504,7 +1504,8 @@ class Typed(str):
 async def type_text(session, selector: str, text: str,
                     expect_origin: str | None = None,
                     expect_input_type: str | None = None,
-                    mask_value: bool = False, strict: bool = False, frame=None) -> str:
+                    mask_value: bool = False, strict: bool = False, frame=None,
+                    single_write: bool = False) -> str:
     """Type into a field the way a person does, and say what the field kept.
 
     The engine's `fill`: focus, the typist's pause (longer while the page is
@@ -1542,12 +1543,15 @@ async def type_text(session, selector: str, text: str,
         raise ValueError("expect_input_type is only accepted together with expect_origin")
     if strict and expect_origin is None:
         raise ValueError("strict is only accepted together with expect_origin")
+    if single_write and expect_origin is None:
+        raise ValueError("single_write is only accepted together with expect_origin")
     # `frame` types into a field inside an iframe. With expect_origin the
     # engine compares the FIELD's own document origin - the frame's, never the
     # top page's - in the same step as the write.
     page = await frame_target(session, frame)
     if expect_origin is not None:
-        return await _type_on_origin(page, selector, text, expect_origin, expect_input_type, strict)
+        return await _type_on_origin(page, selector, text, expect_origin, expect_input_type, strict,
+                                     single_write)
     before = await _on_selector(session, selector, "typing",
                                 lambda: _field_state(page, selector), on=page)
     try:
@@ -1665,7 +1669,7 @@ def _guarded_state_valid(state, text: str) -> bool:
 
 
 async def _type_on_origin(page, selector, text, expect_origin, expect_input_type,
-                          strict=False) -> str:
+                          strict=False, single_write=False) -> str:
     """Origin-locked write, then a read back of the same field.
 
     strict makes the engine refuse a selector that matches more than one
@@ -1674,6 +1678,15 @@ async def _type_on_origin(page, selector, text, expect_origin, expect_input_type
     closed shadow roots are open, so a non-strict write can land on a matching
     input inside one, which that caller never saw. The read back is strict too,
     so it cannot confirm a different field than the one written.
+
+    ⛔ single_write MAKES ONE GUARDED WRITE, NEVER A SECOND. A field read back
+    empty is otherwise written again (at most GUARD_ATTEMPTS in all), which
+    is right for a render that erased an autofill and wrong for a code field
+    that submits itself on its last character and then empties: Chase's
+    one-box sign-in code (#otpInput-input, 2026-12-25) would take the same
+    code up to three times, and a bank locks a login after repeated failures.
+    With single_write an empty read back is an error that says so, and the
+    outcome is unknown, because the page may have taken the value first.
     """
     began = time.monotonic()
     kwargs = {"timeout": ACTION_TIMEOUT_MS, "expect_origin": expect_origin}
@@ -1727,6 +1740,12 @@ async def _type_on_origin(page, selector, text, expect_origin, expect_input_type
             if not state["kept"]:
                 # A first-focus model render can erase an autofill. Only a
                 # positively empty field permits another origin/type-locked write.
+                if single_write:
+                    raise RuntimeError(
+                        "the page emptied the origin-locked field after one write; "
+                        "single_write is on, so it was not written again; the outcome "
+                        "is unknown (the page may have taken the value before emptying "
+                        "the field). Read the page before typing again")
                 if text and attempt + 1 < GUARD_ATTEMPTS:
                     break
                 raise RuntimeError(

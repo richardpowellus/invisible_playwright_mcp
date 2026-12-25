@@ -267,6 +267,88 @@ def test_a_plain_field_emptied_by_the_page_is_not_rewritten(monkeypatch):
     assert len(s._page.calls) == 1
 
 
+# --- single_write: one guarded write, never a second ---------------------------
+
+
+def test_single_write_never_writes_a_field_the_page_emptied_again(monkeypatch):
+    # A code box that submits itself on its last digit and then empties would
+    # otherwise take the same code three times (Chase, 2026-12-25).
+    s = _Session()
+
+    async def read(*args, **kwargs):
+        return {"kept": False, "empty": True}
+
+    monkeypatch.setattr(s._page, "eval_on_selector", read)
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(actions.type_text(s, "#otp", "12345678", "https://login.example.com",
+                                      single_write=True))
+    said = str(err.value)
+    assert "after one write" in said and "not written again" in said and "outcome is unknown" in said
+    assert "12345678" not in said and "nothing was written" not in said
+    assert err.value.__cause__ is None
+    assert len(s._page.calls) == 1
+
+
+def test_single_write_with_every_other_guard(monkeypatch):
+    s = _Session()
+    assert asyncio.run(actions.type_text(
+        s, "#p", "hunter2-long", "https://login.example.com", "password", mask_value=True,
+        strict=True, single_write=True)) == "typed into #p"
+    assert s._page.calls == [("#p", "hunter2-long", {
+        "timeout": 15_000, "expect_origin": "https://login.example.com",
+        "expect_input_type": "password", "strict": True})]
+
+
+@pytest.mark.parametrize("state", [{"kept": False, "empty": False}, None])
+def test_single_write_leaves_an_unknown_outcome_as_it_was(monkeypatch, state):
+    s = _Session()
+
+    async def read(*args, **kwargs):
+        return state
+
+    monkeypatch.setattr(s._page, "eval_on_selector", read)
+    with pytest.raises(RuntimeError, match="did not keep the value or could not be read back"):
+        asyncio.run(actions.type_text(s, "#p", "hunter2", "https://login.example.com",
+                                      single_write=True))
+    assert len(s._page.calls) == 1
+
+
+def test_single_write_leaves_a_refusal_as_it_was():
+    s = _FailingSession("expect_origin refused: hunter2; nothing was written")
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(actions.type_text(s, "#p", "hunter2", "https://login.example.com",
+                                      single_write=True))
+    assert str(err.value) == ("expect_origin refused: the field's page is not on the expected "
+                              "origin or the field changed; nothing was written")
+
+
+def test_single_write_needs_expect_origin():
+    s = _Session()
+    with pytest.raises(ValueError, match="single_write"):
+        asyncio.run(actions.type_text(s, "#p", "secret", single_write=True))
+    assert s._page.calls == []
+
+
+def test_without_single_write_an_emptied_field_is_still_written_three_times(monkeypatch):
+    s = _Session()
+
+    async def read(*args, **kwargs):
+        return {"kept": False, "empty": True}
+
+    monkeypatch.setattr(s._page, "eval_on_selector", read)
+    with pytest.raises(RuntimeError, match="after each of three writes"):
+        asyncio.run(actions.type_text(s, "#p", "hunter2", "https://login.example.com",
+                                      single_write=False))
+    assert len(s._page.calls) == 3
+
+
+async def test_the_published_schema_lists_single_write_as_a_strict_bool():
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    prop = tools["browser_type"].inputSchema["properties"]["single_write"]
+    assert prop["type"] == "boolean" and prop["default"] is False
+    assert "single_write" not in tools["browser_type"].inputSchema.get("required", [])
+
+
 async def test_guarded_mcp_success_is_terminal_and_exact_despite_background_news(work, monkeypatch):
     from invisible_playwright_mcp.mcp import work as work_module
     from test_owners import call, success
@@ -538,7 +620,20 @@ def login_page():
         field.value = shown.replace(/(.{4})(?=.)/g, '$1 ');
     });
     </script>"""
+    # A one-box sign-in code that submits itself and empties the field after
+    # every value it hears, counting each input event the page receives.
+    wipes_every_input = b"""<html><body><input id=otp type=text inputmode=numeric><script>
+    window.inputs = 0;
+    window.heard = [];
+    const field = document.querySelector('#otp');
+    field.addEventListener('input', () => {
+        ++window.inputs;
+        window.heard.push(field.value.length);
+        queueMicrotask(() => { field.value = ''; });
+    });
+    </script></body></html>"""
     pages = {"/vuetify": vuetify, "/wipes-first-input": wipes_input, "/closed-twin": closed_twin,
+             "/wipes-every-input": wipes_every_input,
              "/self-masking": self_masking, "/last-four": last_four}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -751,4 +846,33 @@ async def test_a_card_field_that_shows_only_the_last_four_is_kept(login_page):
         assert answer == ("typed into #cardNumber; the page masked it, showing one bullet "
                           "for each character typed except the last 4, which it shows")
         assert await page.input_value("#cardNumber") == "•••• •••• •••• 1111"
+        await ctx.close()
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("single_write,writes", [(True, 1), (False, 3)],
+                         ids=["single-write", "default"])
+async def test_a_code_box_that_empties_itself_hears_the_code_once(login_page, single_write, writes):
+    """Counted on the page, not in calls: each guarded write is one input event
+    carrying the whole value. single_write gives the page exactly one; the
+    default still writes an emptied field up to three times."""
+    from invisible_playwright.async_api import InvisiblePlaywright
+
+    async with InvisiblePlaywright(seed=1, headless=True) as browser:
+        ctx = await browser.new_context()
+        page = await ctx.new_page()
+
+        class _S:
+            def page(self):
+                return page
+
+        await page.goto(login_page + "/wipes-every-input")
+        with pytest.raises(RuntimeError) as err:
+            await actions.type_text(_S(), "#otp", "12345678", login_page, "text",
+                                    strict=True, single_write=single_write)
+        assert await page.evaluate("() => window.inputs") == writes
+        assert await page.evaluate("() => window.heard") == [8] * writes
+        assert "12345678" not in str(err.value)
+        assert ("after one write" in str(err.value)) is single_write
+        assert await page.input_value("#otp") == ""
         await ctx.close()

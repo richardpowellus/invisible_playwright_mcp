@@ -1066,7 +1066,13 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
                        expect_input_type: str | None = None,
                        mask_value: Annotated[bool, Field(strict=True)] = False,
                        strict: Annotated[bool, Field(strict=True)] = False,
-                       frame: FrameChain = None) -> Annotated[CallToolResult, TypingAnswer]:
+                       frame: FrameChain = None,
+                       single_write: Annotated[bool, Field(strict=True, description=(
+                           "With expect_origin only: one guarded write, never a second. "
+                           "A field the page empties afterwards (a code box that submits "
+                           "itself) fails as an unknown outcome instead of being written "
+                           "again."))] = False,
+                       ) -> Annotated[CallToolResult, TypingAnswer]:
     """Type into a field, replacing what it holds, key by key at a human pace.
 
     Reports what the field kept, including truncation or reformatting. Plain
@@ -1096,6 +1102,8 @@ async def browser_type(selector: str, text: str, browser: Browser = None,
         guard["mask_value"] = True
     if strict:
         guard["strict"] = True
+    if single_write:
+        guard["single_write"] = True
     if frame is not None:
         guard["frame"] = frame
     return await said(_work().typing(actions.type_text, selector, text, role=browser, **guard),
